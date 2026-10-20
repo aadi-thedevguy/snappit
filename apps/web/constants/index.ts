@@ -21,7 +21,7 @@ export const DEFAULT_AVATAR_URL = "https://api.dicebear.com/9.x/avataaars-neutra
 
 export const CDN = {
   VIDEO_URL: (storageKey: string) =>
-    `https://d28vypb2sw9vap.cloudfront.net/${storageKey.split("/").map(encodeURIComponent).join("/")}`,
+    `https://d1hcgom628c9br.cloudfront.net/${storageKey.split("/").map(encodeURIComponent).join("/")}`,
 };
 
 // Display-capture constraints (no camera-only keys like facingMode)
