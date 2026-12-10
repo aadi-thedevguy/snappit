@@ -91,7 +91,7 @@ Copy `apps/web/.env.example` to `apps/web/.env` and fill in the placeholders (ne
 | `S3_BUCKET_NAME` / `AWS_REGION` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Video object storage |
 | `S3_ENDPOINT` | Optional custom S3 endpoint |
 | `CLOUDFRONT_KEY_PAIR_ID` / `CLOUDFRONT_PRIVATE_KEY` | Signed playback URLs |
-| `ARCJET_API_KEY` | Bot / rate-limit protection |
+| `ARCJET_API_KEY` | Bot / rate-limit protection (required in production for cleanup and other protected routes) |
 | `CLEANUP_CRON_SECRET` | Bearer token for the retention cleanup API |
 | `CLEANUP_NOTIFY_EMAIL` | Inbox that receives cleanup reports |
 | `GMAIL_USER` | Gmail address used as SMTP user / From |
@@ -147,6 +147,7 @@ The app owns deletes, storage cleanup, and email. Schedule the HTTP call with yo
 `POST /api/internal/cleanup`
 
 - **Auth:** `Authorization: Bearer <CLEANUP_CRON_SECRET>`
+- **Rate limit:** Arcjet shield + sliding window of **5 requests / minute** (applied before Bearer auth). Needs `ARCJET_API_KEY` in the web app env — same key as other protected routes.
 - **Live run:** deletes eligible videos (created more than 30 days ago), then emails `CLEANUP_NOTIFY_EMAIL` when at least one row was deleted
 - **Dry run:** `POST /api/internal/cleanup?dryRun=1` (or JSON body `{ "dryRun": true }`) — lists candidates only; no S3/DB deletes and no email
 
