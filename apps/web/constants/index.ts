@@ -39,3 +39,15 @@ export const DEFAULT_RECORDING_CONFIG = {
 
 export const DEFAULT_RECORDING_DESCRIPTION =
   "This video has been recorded by Snappit. Generate yours at snappit.adityakhare.com";
+
+/** Matches product terms / the previous n8n retention cron. */
+export const VIDEO_RETENTION_DAYS = 30;
+
+/**
+ * Soft wall-clock budget for one cleanup invocation (Vercel-friendly).
+ * The route early-stops before this so email/response still fit.
+ */
+export const CLEANUP_RUN_BUDGET_MS = 5_000;
+
+/** Max candidate rows loaded per cleanup run. */
+export const CLEANUP_CANDIDATE_LIMIT = 40;

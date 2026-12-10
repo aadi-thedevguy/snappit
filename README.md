@@ -81,8 +81,22 @@ pnpm install --frozen-lockfile
 
 ### 3. Environment Variables
 
-Copy `apps/web/.env.example` to `apps/web/.env` and add the required variables.
-_Follow these docs for AWS cloudfront and s3 setup_
+Copy `apps/web/.env.example` to `apps/web/.env` and fill in the placeholders (never commit real secrets).
+
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_BASE_URL` | Public app URL (local: `http://localhost:3000`) |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth for Better Auth sign-in |
+| `S3_BUCKET_NAME` / `AWS_REGION` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Video object storage |
+| `S3_ENDPOINT` | Optional custom S3 endpoint |
+| `CLOUDFRONT_KEY_PAIR_ID` / `CLOUDFRONT_PRIVATE_KEY` | Signed playback URLs |
+| `ARCJET_API_KEY` | Bot / rate-limit protection |
+| `CLEANUP_CRON_SECRET` | Bearer token for the retention cleanup API |
+| `CLEANUP_NOTIFY_EMAIL` | Inbox that receives cleanup reports |
+| `GMAIL_USER` / `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` / `GMAIL_REFRESH_TOKEN` | Gmail OAuth2 for nodemailer reports |
+
+_Follow these docs for AWS CloudFront and S3 setup:_
 [https://github.com/aws-samples/amazon-cloudfront-signed-urls-using-lambda-secretsmanager/tree/main/1-Create_S3_Bucket](https://github.com/aws-samples/amazon-cloudfront-signed-urls-using-lambda-secretsmanager/tree/main/1-Create_S3_Bucket)
 
 _(Note: Ensure your Google OAuth credentials have `http://localhost:3000/api/auth/callback/google` added to the Authorized redirect URIs)._
@@ -117,6 +131,54 @@ The app should now be running on http://localhost:3000.
 
 ---
 
+## Video retention cleanup
+
+Snappit retains recordings for **30 days** (see the terms page). A scheduled job deletes expired rows from `snappit_videos` and their S3 objects:
+
+- `{userId}/videos/raw/{videoId}.webm`
+- `{userId}/videos/processed/{videoId}.mp4`
+- `{userId}/thumbnails/{videoId}.jpg`
+
+The app owns the work. **n8n only triggers it** (hourly HTTP call). There is no Vercel cron for this path.
+
+### Endpoint
+
+`POST /api/internal/cleanup`
+
+- **Auth:** `Authorization: Bearer <CLEANUP_CRON_SECRET>`
+- **Live run:** deletes eligible videos (created more than 30 days ago), then emails `CLEANUP_NOTIFY_EMAIL` when at least one row was deleted
+- **Dry run:** `POST /api/internal/cleanup?dryRun=1` (or JSON body `{ "dryRun": true }`) — lists candidates only; no S3/DB deletes and no email
+
+### Safety invariant (S3 then DB)
+
+1. Delete all three S3 keys for a video before deleting its database row.
+2. Only delete the DB row when every S3 delete succeeds (`DeleteObject` is idempotent for missing keys).
+3. If S3 fails, keep the DB row so the next hourly run retries.
+4. If S3 succeeded and the DB delete fails, the next run finds the row again; S3 deletes become no-ops and the DB delete is retried — no permanent orphan.
+
+Each invocation aims to finish within about **5 seconds**, processing a limited batch and leaving leftovers for the next schedule tick.
+
+### n8n setup (HTTP-only)
+
+1. **Schedule Trigger** — every hour (same cadence as before).
+2. **HTTP Request** — `POST` to `https://<your-app>/api/internal/cleanup` with header `Authorization: Bearer <CLEANUP_CRON_SECRET>`.
+3. Remove the old Supabase / AWS S3 / Gmail nodes from the workflow; the app now performs those steps.
+
+### Local smoke test
+
+```bash
+# Unauthorized
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:3000/api/internal/cleanup
+
+# Dry run (requires CLEANUP_CRON_SECRET in apps/web/.env)
+curl -s -X POST "http://localhost:3000/api/internal/cleanup?dryRun=1" \
+  -H "Authorization: Bearer $CLEANUP_CRON_SECRET"
+```
+
+Gmail OAuth2 for reports: create a Google Cloud OAuth client, authorize the mailbox in `GMAIL_USER`, store the refresh token in `GMAIL_REFRESH_TOKEN`, and set `CLEANUP_NOTIFY_EMAIL` to the recipient inbox.
+
+---
+
 ## 🧩 Chrome Extension Setup (Local Development)
 
 To test the Chrome Extension locally and sync it with your local Next.js environment:
@@ -146,6 +208,7 @@ Contributions are highly welcome! If you'd like to improve Snappit:
 
 Distributed under the MIT License. See `LICENSE` for more information.
 
-## TODO
+## Notes
 
-- Add the abandoned recording cleanup workflow through n8n. The application does not schedule a Vercel cron for this.
+- **Retention cleanup** is implemented in-app at `POST /api/internal/cleanup`; schedule it from n8n (or any HTTP cron) as documented above. The app does not register a Vercel cron for retention.
+- **Abandoned uploads** (`processing_status = uploading` older than 24 hours) are still cleaned opportunistically when a user starts a new upload; that path is separate from the 30-day retention job.
