@@ -94,7 +94,8 @@ Copy `apps/web/.env.example` to `apps/web/.env` and fill in the placeholders (ne
 | `ARCJET_API_KEY` | Bot / rate-limit protection |
 | `CLEANUP_CRON_SECRET` | Bearer token for the retention cleanup API |
 | `CLEANUP_NOTIFY_EMAIL` | Inbox that receives cleanup reports |
-| `GMAIL_USER` / `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` / `GMAIL_REFRESH_TOKEN` | Gmail OAuth2 for nodemailer reports |
+| `GMAIL_USER` | Gmail address used as SMTP user / From |
+| `GOOGLE_APP_PASSWORD` | Google account app password for nodemailer |
 
 _Follow these docs for AWS CloudFront and S3 setup:_
 [https://github.com/aws-samples/amazon-cloudfront-signed-urls-using-lambda-secretsmanager/tree/main/1-Create_S3_Bucket](https://github.com/aws-samples/amazon-cloudfront-signed-urls-using-lambda-secretsmanager/tree/main/1-Create_S3_Bucket)
@@ -175,7 +176,13 @@ curl -s -X POST "http://localhost:3000/api/internal/cleanup?dryRun=1" \
   -H "Authorization: Bearer $CLEANUP_CRON_SECRET"
 ```
 
-Gmail OAuth2 for reports: create a Google Cloud OAuth client, authorize the mailbox in `GMAIL_USER`, store the refresh token in `GMAIL_REFRESH_TOKEN`, and set `CLEANUP_NOTIFY_EMAIL` to the recipient inbox.
+Gmail reports use nodemailer with an [app password](https://support.google.com/accounts/answer/185833): set `GMAIL_USER` (SMTP From), `GOOGLE_APP_PASSWORD`, and `CLEANUP_NOTIFY_EMAIL` (To). Generate a strong Bearer secret for Vercel / n8n with:
+
+```bash
+openssl rand -hex 32
+```
+
+Put that value in the app as `CLEANUP_CRON_SECRET` and in n8n as the same Bearer token.
 
 ---
 
