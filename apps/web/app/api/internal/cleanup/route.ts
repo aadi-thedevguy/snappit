@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import aj, { shield, slidingWindow } from "@/lib/arcjet";
 import { verifyCleanupBearerToken } from "@/lib/cleanup/auth";
 import { runExpiredVideoCleanup } from "@/lib/cleanup/expiredVideos";
 import { sendCleanupReportEmail } from "@/lib/cleanup/notify";
@@ -6,6 +7,14 @@ import { sendCleanupReportEmail } from "@/lib/cleanup/notify";
 export const runtime = "nodejs";
 /** Allow a little headroom above the soft ~5s cleanup budget. */
 export const maxDuration = 15;
+
+/**
+ * Strict limit for an hourly cron: a handful of requests per minute.
+ * Applied before Bearer auth so secret brute-force cannot overload the route.
+ */
+const rateLimit = aj
+  .withRule(shield({ mode: "LIVE" }))
+  .withRule(slidingWindow({ mode: "LIVE", interval: "1m", max: 5 }));
 
 async function resolveDryRun(request: NextRequest): Promise<boolean> {
   const query = request.nextUrl.searchParams.get("dryRun");
@@ -24,6 +33,11 @@ async function resolveDryRun(request: NextRequest): Promise<boolean> {
 
 export async function POST(request: NextRequest) {
   try {
+    const decision = await rateLimit.protect(request);
+    if (decision.isDenied()) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     if (!verifyCleanupBearerToken(request.headers.get("authorization"))) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
