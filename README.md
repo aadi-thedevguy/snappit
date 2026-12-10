@@ -140,7 +140,7 @@ Snappit retains recordings for **30 days** (see the terms page). A scheduled job
 - `{userId}/videos/processed/{videoId}.mp4`
 - `{userId}/thumbnails/{videoId}.jpg`
 
-The app owns the work. **n8n only triggers it** (hourly HTTP call). There is no Vercel cron for this path.
+The app owns deletes, storage cleanup, and email. Schedule the HTTP call with your favourite cron provider — for example [Vercel Cron](https://vercel.com/docs/cron-jobs), `node-cron`, system cron on Linux, or an AI agent scheduler such as Codex or Grokbot. An hourly cadence works well; leftover rows from the per-run budget are picked up on the next tick.
 
 ### Endpoint
 
@@ -154,16 +154,26 @@ The app owns the work. **n8n only triggers it** (hourly HTTP call). There is no 
 
 1. Delete all three S3 keys for a video before deleting its database row.
 2. Only delete the DB row when every S3 delete succeeds (`DeleteObject` is idempotent for missing keys).
-3. If S3 fails, keep the DB row so the next hourly run retries.
+3. If S3 fails, keep the DB row so the next scheduled run retries.
 4. If S3 succeeded and the DB delete fails, the next run finds the row again; S3 deletes become no-ops and the DB delete is retried — no permanent orphan.
 
 Each invocation aims to finish within about **5 seconds**, processing a limited batch and leaving leftovers for the next schedule tick.
 
-### n8n setup (HTTP-only)
+### Scheduling the endpoint
 
-1. **Schedule Trigger** — every hour (same cadence as before).
-2. **HTTP Request** — `POST` to `https://<your-app>/api/internal/cleanup` with header `Authorization: Bearer <CLEANUP_CRON_SECRET>`.
-3. Remove the old Supabase / AWS S3 / Gmail nodes from the workflow; the app now performs those steps.
+Point any scheduler at your deployed app:
+
+```bash
+curl -X POST "https://<your-app>/api/internal/cleanup" \
+  -H "Authorization: Bearer $CLEANUP_CRON_SECRET"
+```
+
+Examples of triggers that work the same way:
+
+- **Vercel Cron** — call the path on a cron expression (still send the Bearer header; use a route that can read `CLEANUP_CRON_SECRET`)
+- **node-cron** — schedule the `curl`/`fetch` POST from a long-running Node process
+- **Linux system cron** — e.g. `0 * * * * curl -X POST … -H "Authorization: Bearer …"`
+- **AI agent schedulers** — Codex, Grokbot, or similar tools that can fire an authenticated HTTP request on a timer
 
 ### Local smoke test
 
@@ -176,13 +186,13 @@ curl -s -X POST "http://localhost:3000/api/internal/cleanup?dryRun=1" \
   -H "Authorization: Bearer $CLEANUP_CRON_SECRET"
 ```
 
-Gmail reports use nodemailer with an [app password](https://support.google.com/accounts/answer/185833): set `GMAIL_USER` (SMTP From), `GOOGLE_APP_PASSWORD`, and `CLEANUP_NOTIFY_EMAIL` (To). Generate a strong Bearer secret for Vercel / n8n with:
+Gmail reports use nodemailer with an [app password](https://support.google.com/accounts/answer/185833): set `GMAIL_USER` (SMTP From), `GOOGLE_APP_PASSWORD`, and `CLEANUP_NOTIFY_EMAIL` (To). Generate a strong Bearer secret with:
 
 ```bash
 openssl rand -hex 32
 ```
 
-Put that value in the app as `CLEANUP_CRON_SECRET` and in n8n as the same Bearer token.
+Put that value in the app as `CLEANUP_CRON_SECRET` and use the same token in your cron provider’s Authorization header.
 
 ---
 
@@ -217,5 +227,5 @@ Distributed under the MIT License. See `LICENSE` for more information.
 
 ## Notes
 
-- **Retention cleanup** is implemented in-app at `POST /api/internal/cleanup`; schedule it from n8n (or any HTTP cron) as documented above. The app does not register a Vercel cron for retention.
+- **Retention cleanup** is implemented in-app at `POST /api/internal/cleanup`; schedule it with any cron provider as documented above. The repo does not ship a built-in schedule for retention.
 - **Abandoned uploads** (`processing_status = uploading` older than 24 hours) are still cleaned opportunistically when a user starts a new upload; that path is separate from the 30-day retention job.

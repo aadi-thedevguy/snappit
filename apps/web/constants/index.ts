@@ -40,7 +40,7 @@ export const DEFAULT_RECORDING_CONFIG = {
 export const DEFAULT_RECORDING_DESCRIPTION =
   "This video has been recorded by Snappit. Generate yours at snappit.adityakhare.com";
 
-/** Matches product terms / the previous n8n retention cron. */
+/** Matches product terms (recordings retained about one month). */
 export const VIDEO_RETENTION_DAYS = 30;
 
 /**
