@@ -36,6 +36,7 @@ export default function UploadPage() {
   const [thumbnail, setThumbnail] = useState<File | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [loadingRecording, setLoadingRecording] = useState(true);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [duration, setDuration] = useState(0);
   const form = useForm<z.infer<typeof formSchema>>({
@@ -47,6 +48,7 @@ export default function UploadPage() {
       duration: 0,
     },
   });
+  const isUploading = form.formState.isSubmitting || isRedirecting;
 
   useEffect(() => {
     let active = true;
@@ -105,7 +107,7 @@ export default function UploadPage() {
   );
 
   const selectThumbnail = (file?: File) => {
-    if (!file) return;
+    if (isUploading || !file) return;
     if (file.type !== "image/jpeg" || file.size > MAX_THUMBNAIL_SIZE) {
       toast.error("Choose a JPEG thumbnail under the size limit.");
       return;
@@ -115,6 +117,7 @@ export default function UploadPage() {
   };
 
   const onSubmit = async (values: z.infer<typeof formSchema>) => {
+    if (isRedirecting) return;
     if (!recording) {
       form.setError("root", {
         message: "No recording is ready to upload. Record a video first.",
@@ -145,6 +148,7 @@ export default function UploadPage() {
       if (!finalized.data || finalized.error)
         throw new Error(finalized.error || "Could not verify the recording upload.");
       await clearPendingUpload();
+      setIsRedirecting(true);
       router.push(`/video/${finalized.data.videoId}`);
     } catch (error) {
       console.error("Recording upload failed:", error);
@@ -192,7 +196,7 @@ export default function UploadPage() {
               <Label htmlFor="title" className="mb-3">
                 Title
               </Label>
-              <Input id="title" {...form.register("title")} />
+              <Input id="title" disabled={isUploading} {...form.register("title")} />
               {form.formState.errors.title && (
                 <p className="mt-2 text-sm text-red-500">{form.formState.errors.title.message}</p>
               )}
@@ -201,7 +205,12 @@ export default function UploadPage() {
               <Label htmlFor="description" className="mb-2">
                 Description
               </Label>
-              <Textarea id="description" rows={3} {...form.register("description")} />
+              <Textarea
+                id="description"
+                rows={3}
+                disabled={isUploading}
+                {...form.register("description")}
+              />
               {form.formState.errors.description && (
                 <p className="mt-2 text-sm text-red-500">
                   {form.formState.errors.description.message}
@@ -237,8 +246,9 @@ export default function UploadPage() {
                   <button
                     type="button"
                     aria-label="Remove custom thumbnail"
+                    disabled={isUploading}
                     onClick={() => thumbnailInputRef.current?.click()}
-                    className="absolute right-2 top-2 rounded-full bg-foreground/60 p-1.5 text-background"
+                    className="absolute right-2 top-2 rounded-full bg-foreground/60 p-1.5 text-background disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ImageIcon className="h-4 w-4" />
                   </button>
@@ -246,8 +256,9 @@ export default function UploadPage() {
               ) : (
                 <button
                   type="button"
+                  disabled={isUploading}
                   onClick={() => thumbnailInputRef.current?.click()}
-                  className="flex w-full flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-border p-10 text-muted-foreground"
+                  className="flex w-full flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-border p-10 text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ImageIcon className="h-8 w-8" />
                   Choose a JPEG thumbnail
@@ -257,6 +268,7 @@ export default function UploadPage() {
                 ref={thumbnailInputRef}
                 type="file"
                 accept="image/jpeg"
+                disabled={isUploading}
                 className="hidden"
                 onChange={(event) => selectThumbnail(event.target.files?.[0])}
               />
@@ -271,6 +283,7 @@ export default function UploadPage() {
                 render={({ field }) => (
                   <Switch
                     id="public-video"
+                    disabled={isUploading}
                     className="data-checked:bg-sky-100 cursor-pointer"
                     checked={field.value === "public"}
                     onCheckedChange={(checked) => field.onChange(checked ? "public" : "private")}
@@ -280,12 +293,12 @@ export default function UploadPage() {
             </div>
             <Button
               type="submit"
-              disabled={form.formState.isSubmitting || !recording || !thumbnail}
+              disabled={isUploading || !recording || !thumbnail}
               className="w-full gap-2 rounded-full bg-sky-100 px-3 py-6 hover:bg-sky-100/80"
               size="lg"
             >
               <Video className="h-5 w-5" />
-              {form.formState.isSubmitting ? "Uploading…" : "Save recording"}
+              {isUploading ? "Uploading…" : "Save recording"}
             </Button>
             {!thumbnail && (
               <p className="mt-2 text-sm text-muted-foreground">

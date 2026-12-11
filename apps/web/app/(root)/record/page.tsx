@@ -55,7 +55,7 @@ export default function Record() {
 
   const [state, setState] = useState<RecordingState>("idle");
   const [isRedirecting, setIsRedirecting] = useState(false);
-  const [includeFace, setIncludeFace] = useState(true);
+  const [includeFace, setIncludeFace] = useState(false);
   const [faceCorner, setFaceCorner] = useState<FaceBubbleCorner>("bottom-right");
   const [hasLivePreview, setHasLivePreview] = useState(false);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
