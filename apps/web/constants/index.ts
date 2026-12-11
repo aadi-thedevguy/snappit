@@ -31,6 +31,26 @@ export const DEFAULT_VIDEO_CONFIG = {
   frameRate: { ideal: 30 },
 };
 
+/** Front-facing webcam constraints for the face bubble on /record. */
+export const DEFAULT_CAMERA_CONFIG = {
+  width: { ideal: 640 },
+  height: { ideal: 480 },
+  frameRate: { ideal: 30 },
+  facingMode: "user" as const,
+};
+
+/** Face PiP diameter as a fraction of the shorter canvas side. */
+export const FACE_BUBBLE_SIZE_RATIO = 0.22;
+
+/** Face PiP edge inset as a fraction of the shorter canvas side. */
+export const FACE_BUBBLE_MARGIN_RATIO = 0.03;
+
+/** White stroke around the circular face bubble (px at 1080p-ish; scaled with diameter). */
+export const FACE_BUBBLE_BORDER_RATIO = 0.04;
+
+export type { FaceBubbleCorner } from "@/lib/faceBubbleLayout";
+export { FACE_BUBBLE_CORNERS } from "@/lib/faceBubbleLayout";
+
 // Bitrate defaults; mimeType is chosen at runtime via buildMediaRecorderOptions
 export const DEFAULT_RECORDING_CONFIG = {
   audioBitsPerSecond: 128000,
