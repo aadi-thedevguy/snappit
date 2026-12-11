@@ -100,6 +100,15 @@ export default function Record() {
         });
       }
 
+      // Tab capture only records the chosen tab; switching tabs will not appear.
+      // Prefer "Entire Screen" or a window when demoing across tabs.
+      if (composition.displaySurface === "browser") {
+        toast.message("Tab capture selected", {
+          description:
+            "Only this browser tab is recorded. Choose Entire Screen or Window to capture tab switches.",
+        });
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = composition.recordStream;
         void videoRef.current.play().catch(() => undefined);
