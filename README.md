@@ -12,7 +12,8 @@ Recorded videos are safely buffered using IndexedDB and ArrayBuffers to handle m
 
 ### Web Application
 
-- **Screen Recording:** Native screen, window, and tab capturing using the `MediaDevices` API.
+- **Screen Recording:** Native screen, window, and tab capturing using the `MediaDevices` API, with an optional circular webcam face bubble (Loom-style) composited in the browser on `/record`.
+- **Face + screen:** Toggle camera on/off before recording and pick a corner (top/bottom × left/right); one WebM upload — no separate face track.
 - **Custom Video Player:** A bespoke native HTML5 video player featuring custom controls, picture-in-picture, playback speed, skip forward/backward, and keyboard shortcuts.
 - **Secure Authentication:** Seamless Google OAuth login powered by Better Auth.
 - **Robust Upload Pipeline:** Large file handling with drag-and-drop support, automatic thumbnail generation, and metadata extraction.

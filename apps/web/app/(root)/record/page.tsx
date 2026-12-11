@@ -4,6 +4,15 @@ import { useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Monitor,
   Square,
@@ -13,27 +22,42 @@ import {
   Circle,
   Download,
   AlertCircleIcon,
+  Video,
 } from "lucide-react";
 import { toast } from "sonner";
-import { DEFAULT_VIDEO_CONFIG } from "@/constants";
+import { FACE_BUBBLE_CORNERS, type FaceBubbleCorner } from "@/constants";
 import { createDefaultRecordingTitle, formatVideoDownloadFilename } from "@/lib/utils";
 import { buildMediaRecorderOptions } from "@/lib/recordingOptions";
+import {
+  createRecordingComposition,
+  type RecordingComposition,
+} from "@/lib/recordingCompositor";
 import { savePendingUpload, clearPendingUpload } from "@/lib/hooks/videoStore";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type RecordingState = "idle" | "recording" | "paused" | "stopped";
 
+const CORNER_LABELS: Record<FaceBubbleCorner, string> = {
+  "top-left": "Top left",
+  "top-right": "Top right",
+  "bottom-left": "Bottom left",
+  "bottom-right": "Bottom right",
+};
+
 export default function Record() {
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const compositionRef = useRef<RecordingComposition | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const recordedMimeTypeRef = useRef("video/webm");
   const startTimeRef = useRef<number>(0);
 
   const [state, setState] = useState<RecordingState>("idle");
   const [isRedirecting, setIsRedirecting] = useState(false);
-  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [includeFace, setIncludeFace] = useState(true);
+  const [faceCorner, setFaceCorner] = useState<FaceBubbleCorner>("bottom-right");
+  const [hasLivePreview, setHasLivePreview] = useState(false);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordingTitle, setRecordingTitle] = useState("");
   const [duration, setDuration] = useState(0);
@@ -49,48 +73,56 @@ export default function Record() {
     setTimer(`${m}:${s.toString().padStart(2, "0")}`);
   }, []);
 
-  const cleanupPreviewStream = useCallback((mediaStream: MediaStream | null) => {
-    mediaStream?.getTracks().forEach((track) => track.stop());
-    setStream(null);
-    setCountdown(null);
+  const stopComposition = useCallback(() => {
+    compositionRef.current?.stop();
+    compositionRef.current = null;
+    setHasLivePreview(false);
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
   }, []);
 
   const startRecording = async () => {
-    let displayStream: MediaStream | null = null;
+    let composition: RecordingComposition | null = null;
     try {
-      // Clear any orphaned recordings from previous abandoned sessions
       await clearPendingUpload();
 
-      displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: DEFAULT_VIDEO_CONFIG,
-        audio: true,
+      composition = await createRecordingComposition({
+        includeFace,
+        faceCorner,
       });
+      compositionRef.current = composition;
+      setHasLivePreview(true);
 
-      setStream(displayStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = displayStream;
+      if (composition.faceFallbackToScreenOnly) {
+        toast.message("Camera unavailable", {
+          description: "Continuing with screen only.",
+        });
       }
 
-      // Attach early so browser "Stop sharing" works even if MediaRecorder setup fails
-      const videoTrack = displayStream.getVideoTracks()[0];
+      if (videoRef.current) {
+        videoRef.current.srcObject = composition.recordStream;
+        void videoRef.current.play().catch(() => undefined);
+      }
+
+      const videoTrack = composition.displayStream.getVideoTracks()[0];
       if (videoTrack) {
         videoTrack.onended = () => {
           if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
             mediaRecorderRef.current.stop();
           } else {
-            cleanupPreviewStream(displayStream);
+            stopComposition();
             setState("idle");
+            setCountdown(null);
           }
         };
       }
 
       setCountdown(3);
       for (let i = 3; i > 0; i--) {
-        if (!displayStream.active) {
+        if (!composition.displayStream.active) {
           setCountdown(null);
+          stopComposition();
           return;
         }
         setCountdown(i);
@@ -98,14 +130,14 @@ export default function Record() {
       }
       setCountdown(null);
 
-      if (!displayStream.active) {
-        cleanupPreviewStream(displayStream);
+      if (!composition.displayStream.active) {
+        stopComposition();
         return;
       }
 
-      const recorderOptions = buildMediaRecorderOptions(displayStream);
+      const recorderOptions = buildMediaRecorderOptions(composition.recordStream);
       recordedMimeTypeRef.current = recorderOptions.mimeType || "video/webm";
-      const mediaRecorder = new MediaRecorder(displayStream, recorderOptions);
+      const mediaRecorder = new MediaRecorder(composition.recordStream, recorderOptions);
 
       chunksRef.current = [];
       mediaRecorder.ondataavailable = (e) => {
@@ -117,6 +149,7 @@ export default function Record() {
           type: recordedMimeTypeRef.current,
         });
         setRecordedBlob(blob);
+        stopComposition();
         if (videoRef.current) {
           videoRef.current.srcObject = null;
           videoRef.current.src = URL.createObjectURL(blob);
@@ -132,8 +165,12 @@ export default function Record() {
       timerRef.current = setInterval(updateTimer, 1000);
       setState("recording");
     } catch (err) {
-      cleanupPreviewStream(displayStream);
       mediaRecorderRef.current = null;
+      setCountdown(null);
+      stopComposition();
+      if (composition && compositionRef.current !== composition) {
+        composition.stop();
+      }
       if (!(err instanceof DOMException && err.name === "NotAllowedError")) {
         toast.error("Error", {
           description: "Failed to start recording",
@@ -157,7 +194,10 @@ export default function Record() {
 
   const stopRecording = () => {
     mediaRecorderRef.current?.stop();
-    stream?.getTracks().forEach((t) => t.stop());
+    // Tracks are stopped in mediaRecorder.onstop via stopComposition.
+    // Stop display/camera early so the browser share chrome dismisses promptly.
+    compositionRef.current?.displayStream.getTracks().forEach((track) => track.stop());
+    compositionRef.current?.cameraStream?.getTracks().forEach((track) => track.stop());
   };
 
   const resetRecording = () => {
@@ -180,7 +220,6 @@ export default function Record() {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    // Give the browser time to start reading the Blob before releasing its URL.
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
@@ -194,9 +233,6 @@ export default function Record() {
         title: recordingTitle,
       });
       setIsRedirecting(false);
-      // toast.success("Recording ready", {
-      //   description: "Redirecting to upload...",
-      // });
       router.push("/upload");
     } catch (err) {
       setIsRedirecting(false);
@@ -207,6 +243,8 @@ export default function Record() {
       }
     }
   };
+
+  const settingsDisabled = state !== "idle";
 
   return (
     <div className="container max-w-4xl py-8 px-6 mx-auto">
@@ -227,28 +265,27 @@ export default function Record() {
         </Alert>
       </section>
       <section className="hidden lg:block">
-        {/* Video preview */}
         <Card className="shadow-card border-border overflow-hidden mb-6">
           <div className="aspect-video bg-foreground/5 relative">
             <video
               ref={videoRef}
               autoPlay
-              muted={state === "recording" || state === "paused"}
+              muted={state === "recording" || state === "paused" || state === "idle"}
               controls={state === "stopped"}
               controlsList="nodownload"
               className="w-full h-full object-contain"
             />
-            {state === "idle" && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4">
+            {state === "idle" && !hasLivePreview && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 pointer-events-none">
                 <div className="p-6 rounded-full bg-muted">
                   <Monitor className="h-16 w-16 text-muted-foreground" />
                 </div>
-                <p className="text-muted-foreground font-medium">
-                  Click &quot;Start Recording&quot; to capture your screen
+                <p className="text-muted-foreground font-medium text-center px-6">
+                  Choose face settings, then start recording to capture your screen
+                  {includeFace ? " with your camera" : ""}
                 </p>
               </div>
             )}
-            {/* Recording indicator */}
             {state === "recording" && (
               <div className="absolute top-4 left-4 flex items-center gap-2 px-3 py-1.5 rounded-full bg-destructive text-destructive-foreground text-sm font-medium">
                 <Circle className="h-3 w-3 fill-current recording-pulse" />
@@ -264,7 +301,48 @@ export default function Record() {
           </div>
         </Card>
 
-        {/* Controls */}
+        <div className="mb-6 flex flex-col gap-4 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="rounded-full bg-muted p-2">
+              <Video className="h-4 w-4 text-muted-foreground" />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="include-face" className="text-base">
+                Include face camera
+              </Label>
+              <p className="text-sm text-muted-foreground">
+                Adds a circular webcam bubble on your screen recording.
+              </p>
+            </div>
+            <Switch
+              id="include-face"
+              checked={includeFace}
+              disabled={settingsDisabled}
+              onCheckedChange={setIncludeFace}
+              className="ml-auto sm:ml-2"
+            />
+          </div>
+          <div className="flex min-w-48 flex-col gap-2">
+            <Label htmlFor="face-corner">Face position</Label>
+            <Select
+              value={faceCorner}
+              onValueChange={(value) => setFaceCorner(value as FaceBubbleCorner)}
+              disabled={settingsDisabled || !includeFace}
+            >
+              <SelectTrigger id="face-corner" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {FACE_BUBBLE_CORNERS.map((corner) => (
+                  <SelectItem key={corner} value={corner}>
+                    {CORNER_LABELS[corner]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-center gap-3 mb-6">
           {state === "idle" && (
             <Button
