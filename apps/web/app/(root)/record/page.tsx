@@ -328,7 +328,7 @@ export default function Record() {
               checked={includeFace}
               disabled={settingsDisabled}
               onCheckedChange={setIncludeFace}
-              className="ml-auto sm:ml-2"
+              className="ml-auto sm:ml-2 data-checked:bg-sky-100 cursor-pointer"
             />
           </div>
           <div className="flex min-w-48 flex-col gap-2">
