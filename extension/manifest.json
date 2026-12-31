@@ -29,12 +29,6 @@
       "run_at": "document_start"
     }
   ],
-  "web_accessible_resources": [
-    {
-      "resources": ["face-bubble.html", "face-bubble-frame.js", "recordingConstants.js"],
-      "matches": ["http://*/*", "https://*/*"]
-    }
-  ],
   "background": {
     "service_worker": "background.js"
   },

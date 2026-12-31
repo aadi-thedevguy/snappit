@@ -278,6 +278,8 @@ async function createRecordingComposition(options) {
     recordStream,
     displayStream,
     cameraStream,
+    /** Live camera element for extension-only preview broadcast (never exposed to web pages). */
+    previewVideo: cameraVideo,
     faceIncluded: true,
     faceFallbackToScreenOnly: false,
     displaySurface,

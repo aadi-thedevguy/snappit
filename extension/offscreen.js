@@ -13,6 +13,55 @@ let pendingOptions = {
   faceCorner: DEFAULT_FACE_CORNER,
 };
 
+const FACE_PREVIEW_SIZE = 148;
+let facePreviewTimer = null;
+let facePreviewCanvas = null;
+
+function stopFacePreviewBroadcast() {
+  if (facePreviewTimer) {
+    clearInterval(facePreviewTimer);
+    facePreviewTimer = null;
+  }
+  facePreviewCanvas = null;
+}
+
+function startFacePreviewBroadcast(previewVideo) {
+  stopFacePreviewBroadcast();
+  if (!previewVideo) return;
+
+  facePreviewCanvas = document.createElement("canvas");
+  facePreviewCanvas.width = FACE_PREVIEW_SIZE;
+  facePreviewCanvas.height = FACE_PREVIEW_SIZE;
+  const ctx = facePreviewCanvas.getContext("2d");
+  if (!ctx) return;
+
+  facePreviewTimer = setInterval(() => {
+    if (!previewVideo.videoWidth || !previewVideo.videoHeight) return;
+
+    const vw = previewVideo.videoWidth;
+    const vh = previewVideo.videoHeight;
+    const scale = Math.max(FACE_PREVIEW_SIZE / vw, FACE_PREVIEW_SIZE / vh);
+    const sw = FACE_PREVIEW_SIZE / scale;
+    const sh = FACE_PREVIEW_SIZE / scale;
+    const sx = (vw - sw) / 2;
+    const sy = (vh - sh) / 2;
+
+    ctx.save();
+    ctx.clearRect(0, 0, FACE_PREVIEW_SIZE, FACE_PREVIEW_SIZE);
+    ctx.translate(FACE_PREVIEW_SIZE, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(previewVideo, sx, sy, sw, sh, 0, 0, FACE_PREVIEW_SIZE, FACE_PREVIEW_SIZE);
+    ctx.restore();
+
+    try {
+      const dataUrl = facePreviewCanvas.toDataURL("image/jpeg", 0.72);
+      chrome.runtime.sendMessage({ action: "face-preview-frame", dataUrl });
+    } catch {
+      // Canvas may be tainted if video state changes during teardown.
+    }
+  }, 66);
+}
+
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
@@ -27,6 +76,7 @@ function openDB() {
 }
 
 function stopComposition() {
+  stopFacePreviewBroadcast();
   if (composition) {
     composition.stop();
     composition = null;
@@ -65,6 +115,8 @@ chrome.runtime.onMessage.addListener((msg) => {
     } else {
       abortRecording();
     }
+  } else if (msg.action === "offscreen-stop-face-preview") {
+    stopFacePreviewBroadcast();
   }
 });
 
@@ -92,6 +144,10 @@ async function startRecording() {
 
     if (composition.faceFallbackToScreenOnly) {
       chrome.runtime.sendMessage({ action: "face-fallback" });
+    }
+
+    if (composition.faceIncluded && composition.previewVideo) {
+      startFacePreviewBroadcast(composition.previewVideo);
     }
 
     if (!stream.active) {

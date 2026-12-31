@@ -1,10 +1,11 @@
 /**
- * Injects a Loom-style circular face preview on the host page.
- * Camera runs inside an extension-origin iframe (not page origin).
+ * Loom-style circular face preview on the host page.
+ * Preview pixels come from the offscreen document via the background — no page-origin
+ * or web-accessible extension iframe, and no getUserMedia in the page context.
  */
 
 const ROOT_ID = "snappit-face-bubble-root";
-const IFRAME_ID = "snappit-face-bubble-iframe";
+const PREVIEW_IMG_ID = "snappit-face-preview-img";
 
 function cornerPosition(corner) {
   const inset = "20px";
@@ -44,7 +45,7 @@ function removeOverlay() {
   document.getElementById(ROOT_ID)?.remove();
 }
 
-function showOverlay(frameUrl, faceCorner) {
+function showOverlay(faceCorner) {
   removeOverlay();
 
   const root = document.createElement("div");
@@ -58,26 +59,29 @@ function showOverlay(frameUrl, faceCorner) {
     background: "rgba(0,0,0,0.06)",
   });
 
-  const iframe = document.createElement("iframe");
-  iframe.id = IFRAME_ID;
-  iframe.src = frameUrl;
-  iframe.allow = "camera";
-  applyStyles(iframe, {
+  const img = document.createElement("img");
+  img.id = PREVIEW_IMG_ID;
+  img.alt = "";
+  applyStyles(img, {
     width: "100%",
     height: "100%",
-    border: "none",
+    objectFit: "cover",
     display: "block",
-    background: "transparent",
   });
 
-  root.appendChild(iframe);
+  root.appendChild(img);
   (document.documentElement || document.body).appendChild(root);
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.action === "snappit-face-bubble-show") {
-    showOverlay(msg.frameUrl, msg.faceCorner || "bottom-right");
+    showOverlay(msg.faceCorner || "bottom-right");
   } else if (msg.action === "snappit-face-bubble-hide") {
     removeOverlay();
+  } else if (msg.action === "snappit-face-preview-frame") {
+    const img = document.getElementById(PREVIEW_IMG_ID);
+    if (img && msg.dataUrl) {
+      img.src = msg.dataUrl;
+    }
   }
 });
