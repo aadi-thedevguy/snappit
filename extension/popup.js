@@ -3,6 +3,8 @@
 const APP_URL = "https://snappit.adityakhare.com";
 const $ = (id) => document.getElementById(id);
 
+let selectedCorner = DEFAULT_FACE_CORNER;
+
 function showView(name) {
   ["loading", "unauth", "idle", "recording"].forEach((v) => {
     const el = $(v + "-view");
@@ -10,17 +12,52 @@ function showView(name) {
   });
 }
 
+function syncCornerUi() {
+  document.querySelectorAll("#cornerGrid button").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.corner === selectedCorner);
+  });
+}
+
+function setCornerPickerEnabled(enabled) {
+  const grid = $("cornerGrid");
+  if (grid) {
+    grid.querySelectorAll("button").forEach((btn) => {
+      btn.disabled = !enabled;
+      btn.style.opacity = enabled ? "1" : "0.5";
+    });
+  }
+}
+
+/** Prime camera/mic permission from this visible popup before offscreen capture. */
+async function primeCameraPermission(includeFace) {
+  if (!includeFace) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: DEFAULT_CAMERA_CONFIG,
+      audio: true,
+    });
+    stream.getTracks().forEach((t) => t.stop());
+  } catch {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: DEFAULT_CAMERA_CONFIG,
+        audio: false,
+      });
+      stream.getTracks().forEach((t) => t.stop());
+    } catch {
+      // Offscreen will fall back to screen-only.
+    }
+  }
+}
+
 async function checkAuth() {
   try {
-    // Get all cookies for the app domain
     const cookies = await chrome.cookies.getAll({ url: APP_URL });
 
-    // Find the better-auth session cookie (handles dev and prod __Secure- prefixes)
     const sessionCookie = cookies.find((c) => c.name.includes("better-auth.session_token"));
 
     if (!sessionCookie) return false;
 
-    // Pass the cookie value as a Bearer token
     const res = await fetch(`${APP_URL}/api/auth/get-session`, {
       headers: {
         Authorization: `Bearer ${sessionCookie.value}`,
@@ -42,7 +79,28 @@ async function checkAuth() {
   return false;
 }
 
+function wireFaceControls() {
+  const includeFaceEl = $("includeFace");
+  includeFaceEl?.addEventListener("change", () => {
+    setCornerPickerEnabled(includeFaceEl.checked);
+  });
+
+  $("cornerGrid")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-corner]");
+    if (!btn || btn.disabled) return;
+    const corner = btn.dataset.corner;
+    if (corner && FACE_BUBBLE_CORNERS.includes(corner)) {
+      selectedCorner = corner;
+      syncCornerUi();
+    }
+  });
+
+  syncCornerUi();
+  setCornerPickerEnabled(includeFaceEl?.checked !== false);
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
+  wireFaceControls();
   showView("loading");
   const isLoggedIn = await checkAuth();
 
@@ -65,19 +123,35 @@ $("signInBtn")?.addEventListener("click", () => {
   chrome.tabs.create({ url: APP_URL + "/sign-in" });
 });
 
-$("startBtn")?.addEventListener("click", () => {
-  chrome.runtime.sendMessage({ action: "start-recording" }, (res) => {
-    if (res?.ok) {
-      showView("recording");
-    } else {
-      alert("Failed to start recording: " + (res?.error || "Unknown error"));
-      showView("idle");
-    }
-  });
+$("startBtn")?.addEventListener("click", async () => {
+  const includeFace = $("includeFace")?.checked !== false;
+  const faceCorner = selectedCorner;
+
+  $("startBtn").disabled = true;
+  try {
+    await primeCameraPermission(includeFace);
+    chrome.runtime.sendMessage(
+      { action: "start-recording", includeFace, faceCorner },
+      (res) => {
+        $("startBtn").disabled = false;
+        if (res?.ok) {
+          showView("recording");
+          window.close();
+        } else {
+          alert("Failed to start recording: " + (res?.error || "Unknown error"));
+          showView("idle");
+        }
+      },
+    );
+  } catch (err) {
+    $("startBtn").disabled = false;
+    alert("Failed to start recording: " + (err?.message || "Unknown error"));
+    showView("idle");
+  }
 });
 
 $("stopBtn")?.addEventListener("click", () => {
   chrome.runtime.sendMessage({ action: "stop-recording" }, () => {
-    window.close(); // Close the extension popup window after invoking stop
+    window.close();
   });
 });

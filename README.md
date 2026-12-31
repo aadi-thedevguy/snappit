@@ -200,6 +200,8 @@ Put that value in the app as `CLEANUP_CRON_SECRET` and use the same token in you
 
 ## 🧩 Chrome Extension Setup (Local Development)
 
+The extension records **screen + optional face** the same way as the web `/record` flow: a circular webcam bubble is composited in-browser into a single WebM. Choose face on/off and bubble corner in the toolbar popup before you start. While recording, a small **persistent Snappit recording window** stays open with a live circular face preview and a stop control (the default action popup closes when you click elsewhere).
+
 To test the Chrome Extension locally and sync it with your local Next.js environment:
 
 1. Open your Chromium browser and navigate to `chrome://extensions/`.

@@ -59,6 +59,9 @@
       .mb-4 {
         margin-bottom: 1rem;
       }
+      .mb-2 {
+        margin-bottom: 0.5rem;
+      }
       .flex {
         display: flex;
       }
@@ -79,8 +82,62 @@
         color: var(--muted-foreground);
         font-size: 0.875rem;
       }
+      label {
+        font-size: 0.875rem;
+        font-weight: 500;
+      }
 
-      button {
+      .face-settings {
+        text-align: left;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        margin-bottom: 1rem;
+      }
+
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+
+      input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+        accent-color: var(--color-sky-100);
+      }
+
+      .corner-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+
+      .corner-grid button {
+        padding: 0.4rem 0.5rem;
+        font-size: 0.75rem;
+        border-radius: calc(var(--radius));
+        background: var(--muted);
+        color: var(--foreground);
+        border: 1px solid var(--border);
+        width: auto;
+      }
+
+      .corner-grid button.selected {
+        background: var(--color-sky-100);
+        color: white;
+        border-color: transparent;
+      }
+
+      .corner-label {
+        font-size: 0.75rem;
+        color: var(--muted-foreground);
+        margin-bottom: 6px;
+      }
+
+      button.primary {
         background-color: var(--color-sky-100);
         color: white;
         border: none;
@@ -95,7 +152,7 @@
         align-items: center;
       }
 
-      button:hover {
+      button.primary:hover {
         opacity: 0.7;
       }
       button.destructive {
@@ -105,6 +162,11 @@
         background-color: transparent;
         color: var(--foreground);
         border: 1px solid var(--border);
+        padding: 0.75rem 1rem;
+        border-radius: calc(var(--radius) * 2);
+        font-weight: 600;
+        cursor: pointer;
+        width: 100%;
       }
       button.outline:hover {
         background-color: var(--muted);
@@ -119,7 +181,7 @@
     <div id="unauth-view" class="hidden text-center">
       <h1>Sign in required</h1>
       <p class="mb-4">You must be logged in to record.</p>
-      <button id="signInBtn">Sign In</button>
+      <button class="primary" id="signInBtn">Sign In</button>
     </div>
 
     <div id="idle-view" class="hidden text-center">
@@ -127,17 +189,39 @@
         <h1 id="userName" style="margin-bottom: 0.25rem">User</h1>
         <p id="userEmail">user@example.com</p>
       </div>
-      <p class="mb-4">Ready to capture your screen?</p>
-      <button id="startBtn">Start Recording</button>
+      <p class="mb-2">Ready to capture your screen?</p>
+
+      <div class="face-settings mb-4">
+        <div class="toggle-row">
+          <label for="includeFace">Include face cam</label>
+          <input type="checkbox" id="includeFace" checked />
+        </div>
+        <div id="cornerPicker">
+          <div class="corner-label">Face bubble corner</div>
+          <div class="corner-grid" id="cornerGrid">
+            <button type="button" data-corner="top-left">Top left</button>
+            <button type="button" data-corner="top-right">Top right</button>
+            <button type="button" data-corner="bottom-left">Bottom left</button>
+            <button type="button" data-corner="bottom-right" class="selected">
+              Bottom right
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <button class="primary" id="startBtn">Start Recording</button>
     </div>
 
     <div id="recording-view" class="hidden text-center">
       <p class="mb-4" style="color: var(--destructive); font-weight: bold">
-        Recording in progress...
+        Recording in progress…
       </p>
-      <button id="stopBtn" class="destructive mb-4">Stop Recording</button>
+      <p class="mb-4" style="font-size: 0.8rem">Use the Snappit recording window to preview and stop.</p>
+      <button class="primary destructive" id="stopBtn">Stop Recording</button>
     </div>
 
+    <script src="recordingConstants.js"></script>
+    <script src="faceBubbleLayout.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>
