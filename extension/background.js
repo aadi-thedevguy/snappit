@@ -17,6 +17,35 @@ let faceCorner = DEFAULT_FACE_CORNER;
 let faceIncludedInRecording = false;
 
 let overlayActive = false;
+/** @type {string | null} */
+let facePreviewSessionToken = null;
+
+function createFacePreviewToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function issueFacePreviewToken() {
+  facePreviewSessionToken = createFacePreviewToken();
+  return facePreviewSessionToken;
+}
+
+function invalidateFacePreviewToken() {
+  facePreviewSessionToken = null;
+}
+
+function isFacePreviewAuthorized(token) {
+  return (
+    typeof token === "string" &&
+    token.length > 0 &&
+    facePreviewSessionToken !== null &&
+    token === facePreviewSessionToken &&
+    recordingState !== "idle" &&
+    faceIncludedInRecording &&
+    overlayActive
+  );
+}
 
 async function ensureOffscreen() {
   const existing = await chrome.offscreen.hasDocument();
@@ -38,6 +67,7 @@ function resetSession() {
   faceCorner = DEFAULT_FACE_CORNER;
   faceIncludedInRecording = false;
   overlayActive = false;
+  invalidateFacePreviewToken();
 }
 
 function getStatusPayload() {
@@ -71,14 +101,20 @@ function isInjectableUrl(url) {
 }
 
 function faceBubbleFrameUrl() {
-  return chrome.runtime.getURL(
-    `face-bubble.html?corner=${encodeURIComponent(faceCorner)}`,
-  );
+  if (!facePreviewSessionToken) return null;
+  const params = new URLSearchParams({
+    corner: faceCorner,
+    token: facePreviewSessionToken,
+  });
+  return chrome.runtime.getURL(`face-bubble.html?${params.toString()}`);
 }
 
 async function injectOverlayOnTab(tabId) {
   if (!overlayActive || !faceIncludedInRecording) return;
   if (tabId == null) return;
+
+  const frameUrl = faceBubbleFrameUrl();
+  if (!frameUrl) return;
 
   try {
     await chrome.scripting.executeScript({
@@ -88,7 +124,7 @@ async function injectOverlayOnTab(tabId) {
     await chrome.tabs.sendMessage(tabId, {
       action: "snappit-face-bubble-show",
       faceCorner,
-      frameUrl: faceBubbleFrameUrl(),
+      frameUrl,
     });
   } catch {
     // Restricted or not ready tab — skip.
@@ -118,6 +154,7 @@ async function syncOverlaysAllTabs() {
 
 async function removeAllOverlays() {
   overlayActive = false;
+  invalidateFacePreviewToken();
   const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.map((tab) => hideOverlayOnTab(tab.id)));
 }
@@ -125,6 +162,7 @@ async function removeAllOverlays() {
 function setOverlayVisible(visible) {
   if (visible && faceIncludedInRecording && includeFaceRequested) {
     overlayActive = true;
+    issueFacePreviewToken();
     void syncOverlaysAllTabs();
   } else {
     void removeAllOverlays();
@@ -154,6 +192,14 @@ chrome.tabs.onCreated.addListener((tab) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "get-status") {
     sendResponse(getStatusPayload());
+    return true;
+  }
+
+  if (msg.action === "authorize-face-bubble-preview") {
+    const fromBubbleFrame =
+      typeof sender.url === "string" && sender.url.includes("face-bubble.html");
+    const allowed = fromBubbleFrame && isFacePreviewAuthorized(msg.token);
+    sendResponse({ allowed });
     return true;
   }
 
