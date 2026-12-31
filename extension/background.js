@@ -4,10 +4,19 @@ importScripts("recordingConstants.js");
 
 const APP_URL = "https://snappit.adityakhare.com";
 
-let recordingState = "idle"; // idle | recording
-let startTime = 0;
-/** @type {number | null} */
-let recordingWindowId = null;
+/** @typedef {'idle' | 'starting' | 'recording'} RecordingState */
+
+/** @type {RecordingState} */
+let recordingState = "idle";
+/** @type {'picking' | 'countdown' | null} */
+let startingPhase = null;
+let recordingStartTime = 0;
+
+let includeFaceRequested = false;
+let faceCorner = DEFAULT_FACE_CORNER;
+let faceIncludedInRecording = false;
+
+let overlayActive = false;
 
 async function ensureOffscreen() {
   const existing = await chrome.offscreen.hasDocument();
@@ -21,68 +30,159 @@ async function ensureOffscreen() {
   }
 }
 
-async function closeRecordingWindow() {
-  if (recordingWindowId == null) return;
-  try {
-    await chrome.windows.remove(recordingWindowId);
-  } catch {
-    // Window may already be closed.
+function resetSession() {
+  recordingState = "idle";
+  startingPhase = null;
+  recordingStartTime = 0;
+  includeFaceRequested = false;
+  faceCorner = DEFAULT_FACE_CORNER;
+  faceIncludedInRecording = false;
+  overlayActive = false;
+}
+
+function getStatusPayload() {
+  let elapsed = 0;
+  if (recordingState === "recording" && recordingStartTime > 0) {
+    elapsed = Math.max(0, Math.floor((Date.now() - recordingStartTime) / 1000));
   }
-  recordingWindowId = null;
+  return {
+    state: recordingState,
+    startingPhase,
+    elapsed,
+    includeFace: includeFaceRequested,
+    faceIncluded: faceIncludedInRecording,
+    faceCorner,
+  };
 }
 
-async function openRecordingWindow(options) {
-  await closeRecordingWindow();
+function isInjectableUrl(url) {
+  if (!url) return false;
+  if (
+    url.startsWith("chrome://") ||
+    url.startsWith("chrome-extension://") ||
+    url.startsWith("chrome-devtools://") ||
+    url.startsWith("edge://") ||
+    url.startsWith("about:") ||
+    url.includes("chrome.google.com/webstore")
+  ) {
+    return false;
+  }
+  return url.startsWith("http://") || url.startsWith("https://");
+}
 
-  const faceParam = options.includeFace ? "1" : "0";
-  const corner = encodeURIComponent(options.faceCorner || DEFAULT_FACE_CORNER);
-  const url = chrome.runtime.getURL(
-    `recording.html?face=${faceParam}&corner=${corner}`,
+function faceBubbleFrameUrl() {
+  return chrome.runtime.getURL(
+    `face-bubble.html?corner=${encodeURIComponent(faceCorner)}`,
   );
-
-  const win = await chrome.windows.create({
-    url,
-    type: "popup",
-    width: 320,
-    height: options.includeFace ? 380 : 200,
-    focused: true,
-  });
-
-  recordingWindowId = win.id ?? null;
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg.action === "get-status") {
-    let elapsed = 0;
-    if (recordingState === "recording") {
-      elapsed = Math.floor((Date.now() - startTime) / 1000);
+async function injectOverlayOnTab(tabId) {
+  if (!overlayActive || !faceIncludedInRecording) return;
+  if (tabId == null) return;
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["faceBubbleOverlay.js"],
+    });
+    await chrome.tabs.sendMessage(tabId, {
+      action: "snappit-face-bubble-show",
+      faceCorner,
+      frameUrl: faceBubbleFrameUrl(),
+    });
+  } catch {
+    // Restricted or not ready tab — skip.
+  }
+}
+
+async function hideOverlayOnTab(tabId) {
+  if (tabId == null) return;
+  try {
+    await chrome.tabs.sendMessage(tabId, { action: "snappit-face-bubble-hide" });
+  } catch {
+    // Content script may not be present.
+  }
+}
+
+async function syncOverlaysAllTabs() {
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (!isInjectableUrl(tab.url)) continue;
+    if (overlayActive && faceIncludedInRecording) {
+      await injectOverlayOnTab(tab.id);
+    } else {
+      await hideOverlayOnTab(tab.id);
     }
-    sendResponse({ state: recordingState, elapsed });
+  }
+}
+
+async function removeAllOverlays() {
+  overlayActive = false;
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(tabs.map((tab) => hideOverlayOnTab(tab.id)));
+}
+
+function setOverlayVisible(visible) {
+  if (visible && faceIncludedInRecording && includeFaceRequested) {
+    overlayActive = true;
+    void syncOverlaysAllTabs();
+  } else {
+    void removeAllOverlays();
+  }
+}
+
+function updateCornerIfNeeded(nextCorner) {
+  if (nextCorner && FACE_BUBBLE_CORNERS.includes(nextCorner)) {
+    faceCorner = nextCorner;
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!overlayActive || !faceIncludedInRecording) return;
+  if (changeInfo.status !== "complete") return;
+  if (!isInjectableUrl(tab.url)) return;
+  void injectOverlayOnTab(tabId);
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (!overlayActive || !faceIncludedInRecording) return;
+  if (tab.status === "complete" && isInjectableUrl(tab.url)) {
+    void injectOverlayOnTab(tab.id);
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.action === "get-status") {
+    sendResponse(getStatusPayload());
     return true;
   }
 
   if (msg.action === "start-recording") {
     (async () => {
       try {
-        const includeFace = msg.includeFace !== false;
-        const faceCorner =
-          msg.faceCorner && FACE_BUBBLE_CORNERS.includes(msg.faceCorner)
-            ? msg.faceCorner
-            : DEFAULT_FACE_CORNER;
+        if (recordingState !== "idle") {
+          sendResponse({ ok: false, error: "A recording is already in progress." });
+          return;
+        }
+
+        includeFaceRequested = msg.includeFace !== false;
+        updateCornerIfNeeded(msg.faceCorner);
+        faceIncludedInRecording = false;
+        recordingState = "starting";
+        startingPhase = "picking";
 
         await ensureOffscreen();
 
         chrome.runtime.sendMessage({
           action: "offscreen-start",
-          includeFace,
+          includeFace: includeFaceRequested,
           faceCorner,
         });
-        void openRecordingWindow({ includeFace, faceCorner });
-        recordingState = "recording";
-        startTime = Date.now() + 3000;
+
         sendResponse({ ok: true });
       } catch (err) {
-        await closeRecordingWindow();
+        resetSession();
+        void removeAllOverlays();
         sendResponse({ ok: false, error: err.message });
       }
     })();
@@ -91,44 +191,75 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.action === "stop-recording") {
     chrome.runtime.sendMessage({ action: "offscreen-stop" });
-    void closeRecordingWindow();
     sendResponse({ ok: true });
     return true;
   }
 
-  if (msg.action === "face-fallback" && _sender.url?.includes("offscreen")) {
-    chrome.runtime.sendMessage({ action: "recording-face-fallback" });
+  if (msg.action === "recording-composition-ready" && sender.url?.includes("offscreen")) {
+    faceIncludedInRecording = Boolean(msg.faceIncluded);
+    updateCornerIfNeeded(msg.faceCorner);
+    if (faceIncludedInRecording) {
+      setOverlayVisible(true);
+    }
     sendResponse({ ok: true });
     return true;
   }
 
-  if (msg.action === "recording-stopped-by-user") {
-    recordingState = "idle";
-    startTime = 0;
-    void closeRecordingWindow();
+  if (msg.action === "face-fallback" && sender.url?.includes("offscreen")) {
+    faceIncludedInRecording = false;
+    void removeAllOverlays();
+    sendResponse({ ok: true });
+    return true;
+  }
 
+  if (msg.action === "recording-countdown-started" && sender.url?.includes("offscreen")) {
+    startingPhase = "countdown";
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (msg.action === "recording-media-started" && sender.url?.includes("offscreen")) {
+    recordingState = "recording";
+    startingPhase = null;
+    recordingStartTime = Date.now();
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (msg.action === "recording-aborted" && sender.url?.includes("offscreen")) {
+    resetSession();
+    void removeAllOverlays();
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (msg.action === "recording-stopped-by-user" && sender.url?.includes("offscreen")) {
+    resetSession();
+    void removeAllOverlays();
     chrome.tabs.create({ url: APP_URL + "/upload?from=extension" });
     sendResponse({ ok: true });
     return true;
   }
 
   if (msg.action === "show-countdown") {
+    startingPhase = "countdown";
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0] && tabs[0].id) {
+      if (tabs[0]?.id) {
         chrome.scripting
           .executeScript({
             target: { tabId: tabs[0].id },
             func: () => {
               const overlay = document.createElement("div");
+              overlay.id = "snappit-countdown-overlay";
               overlay.style.cssText =
                 "position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.8);color:white;display:flex;align-items:center;justify-content:center;font-size:10rem;font-weight:bold;z-index:2147483647;font-family:sans-serif;pointer-events:none;";
               document.body.appendChild(overlay);
               let count = 3;
-              overlay.innerText = count;
+              overlay.innerText = String(count);
               const int = setInterval(() => {
-                count--;
+                count -= 1;
                 if (count > 0) {
-                  overlay.innerText = count;
+                  overlay.innerText = String(count);
                 } else {
                   clearInterval(int);
                   overlay.remove();

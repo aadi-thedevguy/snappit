@@ -3,13 +3,52 @@
 const APP_URL = "https://snappit.adityakhare.com";
 const $ = (id) => document.getElementById(id);
 
+const VIEW_IDS = ["loading", "unauth", "idle", "starting", "recording"];
 let selectedCorner = DEFAULT_FACE_CORNER;
 
 function showView(name) {
-  ["loading", "unauth", "idle", "recording"].forEach((v) => {
+  VIEW_IDS.forEach((v) => {
     const el = $(v + "-view");
     if (el) el.classList.toggle("hidden", v !== name);
   });
+}
+
+function applyStatusToPopup(status) {
+  if (!status) {
+    showView("idle");
+    return;
+  }
+
+  if (status.state === "starting") {
+    showView("starting");
+    const msg = $("startingMessage");
+    if (msg) {
+      msg.textContent =
+        status.startingPhase === "countdown"
+          ? "Starting in 3… 2… 1…"
+          : "Choose a screen, window, or tab to share…";
+    }
+    return;
+  }
+
+  if (status.state === "recording") {
+    showView("recording");
+    const title = $("recordingTitle");
+    const detail = $("recordingDetail");
+    if (title) title.textContent = "Recording…";
+    if (detail) {
+      if (status.faceIncluded) {
+        detail.textContent = "Screen + face bubble. Open the extension again to stop.";
+      } else if (status.includeFace) {
+        detail.textContent = "Screen only (camera unavailable). Open the extension to stop.";
+      } else {
+        detail.textContent = "Screen only. Open the extension to stop.";
+      }
+    }
+    return;
+  }
+
+  showView("idle");
 }
 
 function syncCornerUi() {
@@ -28,7 +67,6 @@ function setCornerPickerEnabled(enabled) {
   }
 }
 
-/** Prime camera/mic permission from this visible popup before offscreen capture. */
 async function primeCameraPermission(includeFace) {
   if (!includeFace) return;
   try {
@@ -110,12 +148,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   chrome.runtime.sendMessage({ action: "get-status" }, (res) => {
-    if (!res) return;
-    if (res.state === "recording") {
-      showView("recording");
-    } else {
-      showView("idle");
-    }
+    applyStatusToPopup(res);
   });
 });
 
@@ -135,7 +168,8 @@ $("startBtn")?.addEventListener("click", async () => {
       (res) => {
         $("startBtn").disabled = false;
         if (res?.ok) {
-          showView("recording");
+          showView("starting");
+          $("startingMessage").textContent = "Choose a screen, window, or tab to share…";
           window.close();
         } else {
           alert("Failed to start recording: " + (res?.error || "Unknown error"));

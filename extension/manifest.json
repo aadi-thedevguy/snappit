@@ -8,12 +8,16 @@
     "storage",
     "unlimitedStorage",
     "tabs",
-    "windows",
     "offscreen",
     "scripting",
     "cookies"
   ],
-  "host_permissions": ["http://localhost/*", "https://snappit.adityakhare.com/*"],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*",
+    "http://localhost/*",
+    "https://snappit.adityakhare.com/*"
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_icon": "icon.png"
@@ -23,6 +27,12 @@
       "matches": ["http://localhost/*", "https://snappit.adityakhare.com/*"],
       "js": ["content.js"],
       "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["face-bubble.html", "face-bubble-frame.js", "recordingConstants.js"],
+      "matches": ["http://*/*", "https://*/*"]
     }
   ],
   "background": {

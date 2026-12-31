@@ -2,8 +2,8 @@
 
 let mediaRecorder = null;
 let chunks = [];
-/** @type {ReturnType<typeof createRecordingComposition> extends Promise<infer T> ? T : never} */
 let composition = null;
+let recorderHasStarted = false;
 const DB_NAME = "snappit-temp";
 const STORE_NAME = "pending-upload";
 const KEY = "current";
@@ -33,8 +33,25 @@ function stopComposition() {
   }
 }
 
+function abortRecording() {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    try {
+      mediaRecorder.stop();
+    } catch {
+      // ignore
+    }
+  }
+  stopComposition();
+  mediaRecorder = null;
+  chunks = [];
+  recorderHasStarted = false;
+  chrome.runtime.sendMessage({ action: "recording-aborted" });
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.action === "offscreen-start") {
+    recorderHasStarted = false;
+    chunks = [];
     if (msg.includeFace !== undefined) {
       pendingOptions.includeFace = Boolean(msg.includeFace);
     }
@@ -43,10 +60,11 @@ chrome.runtime.onMessage.addListener((msg) => {
     }
     startRecording();
   } else if (msg.action === "offscreen-stop") {
-    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    if (mediaRecorder && mediaRecorder.state === "recording") {
       mediaRecorder.stop();
+    } else {
+      abortRecording();
     }
-    stopComposition();
   }
 });
 
@@ -64,18 +82,38 @@ async function startRecording() {
     composition = await createRecordingComposition({ includeFace, faceCorner });
     const stream = composition.recordStream;
 
+    chrome.runtime.sendMessage({
+      action: "recording-composition-ready",
+      faceIncluded: composition.faceIncluded,
+      faceFallbackToScreenOnly: composition.faceFallbackToScreenOnly,
+      includeFace,
+      faceCorner,
+    });
+
     if (composition.faceFallbackToScreenOnly) {
       chrome.runtime.sendMessage({ action: "face-fallback" });
     }
 
+    if (!stream.active) {
+      abortRecording();
+      return;
+    }
+
     chrome.runtime.sendMessage({ action: "show-countdown" });
+    chrome.runtime.sendMessage({ action: "recording-countdown-started" });
 
     for (let i = 3; i > 0; i--) {
-      if (!stream.active) return;
+      if (!stream.active) {
+        abortRecording();
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
 
-    if (!stream.active) return;
+    if (!stream.active) {
+      abortRecording();
+      return;
+    }
 
     const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
       ? "video/webm;codecs=vp9"
@@ -89,8 +127,16 @@ async function startRecording() {
     };
 
     mediaRecorder.onstop = () => {
-      const recordedBlob = new Blob(chunks, { type: "video/webm" });
+      stopComposition();
 
+      if (!recorderHasStarted || chunks.length === 0) {
+        chrome.runtime.sendMessage({ action: "recording-aborted" });
+        recorderHasStarted = false;
+        mediaRecorder = null;
+        return;
+      }
+
+      const recordedBlob = new Blob(chunks, { type: "video/webm" });
       const reader = new FileReader();
       reader.onloadend = () => {
         const dataUrl = reader.result;
@@ -103,11 +149,15 @@ async function startRecording() {
               tx.oncomplete = () =>
                 chrome.runtime.sendMessage({ action: "recording-stopped-by-user" });
             })
-            .catch((err) => console.error("Failed to save to IndexedDB", err));
+            .catch((err) => {
+              console.error("Failed to save to IndexedDB", err);
+              chrome.runtime.sendMessage({ action: "recording-aborted" });
+            });
         });
       };
       reader.readAsDataURL(recordedBlob);
-      stopComposition();
+      recorderHasStarted = false;
+      mediaRecorder = null;
     };
 
     const endedTrack = composition.displayStream.getVideoTracks()[0];
@@ -120,9 +170,14 @@ async function startRecording() {
     }
 
     mediaRecorder.start(1000);
+    recorderHasStarted = true;
+    chrome.runtime.sendMessage({ action: "recording-media-started" });
   } catch (err) {
     console.error("Recording failed:", err);
     stopComposition();
-    chrome.runtime.sendMessage({ action: "recording-stopped-by-user" });
+    mediaRecorder = null;
+    chunks = [];
+    recorderHasStarted = false;
+    chrome.runtime.sendMessage({ action: "recording-aborted" });
   }
 }
