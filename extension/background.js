@@ -97,16 +97,22 @@ async function hideOverlayOnTab(tabId) {
   }
 }
 
-async function syncOverlaysAllTabs() {
-  const tabs = await chrome.tabs.query({});
+async function syncOverlayForWindow(windowId) {
+  const tabs = await chrome.tabs.query({ windowId });
+  const activeTab = tabs.find((t) => t.active);
   for (const tab of tabs) {
-    if (!isInjectableUrl(tab.url)) continue;
-    if (overlayActive && faceIncludedInRecording) {
+    if (tab.id == null || !isInjectableUrl(tab.url)) continue;
+    if (activeTab?.id === tab.id && overlayActive && faceIncludedInRecording) {
       await injectOverlayOnTab(tab.id);
     } else {
       await hideOverlayOnTab(tab.id);
     }
   }
+}
+
+async function syncOverlaysActiveTabsOnly() {
+  const windows = await chrome.windows.getAll();
+  await Promise.all(windows.map((win) => syncOverlayForWindow(win.id)));
 }
 
 async function removeAllOverlays() {
@@ -119,7 +125,7 @@ async function removeAllOverlays() {
 function setOverlayVisible(visible) {
   if (visible && faceIncludedInRecording && includeFaceRequested) {
     overlayActive = true;
-    void syncOverlaysAllTabs();
+    void syncOverlaysActiveTabsOnly();
   } else {
     void removeAllOverlays();
   }
@@ -127,11 +133,12 @@ function setOverlayVisible(visible) {
 
 function broadcastPreviewFrame(dataUrl) {
   if (!overlayActive || !faceIncludedInRecording || recordingState === "idle") return;
-  chrome.tabs.query({}, (tabs) => {
-    for (const tab of tabs) {
-      if (!isInjectableUrl(tab.url) || tab.id == null) continue;
+  chrome.windows.getAll({ populate: true }, (windows) => {
+    for (const win of windows) {
+      const activeTab = win.tabs?.find((t) => t.active);
+      if (!activeTab?.id || !isInjectableUrl(activeTab.url)) continue;
       chrome.tabs
-        .sendMessage(tab.id, {
+        .sendMessage(activeTab.id, {
           action: "snappit-face-preview-frame",
           dataUrl,
         })
@@ -149,15 +156,20 @@ function updateCornerIfNeeded(nextCorner) {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!overlayActive || !faceIncludedInRecording) return;
   if (changeInfo.status !== "complete") return;
+  if (!tab.active || tab.windowId == null) return;
   if (!isInjectableUrl(tab.url)) return;
-  void injectOverlayOnTab(tabId);
+  void syncOverlayForWindow(tab.windowId);
 });
 
-chrome.tabs.onCreated.addListener((tab) => {
+chrome.tabs.onActivated.addListener((activeInfo) => {
   if (!overlayActive || !faceIncludedInRecording) return;
-  if (tab.status === "complete" && isInjectableUrl(tab.url)) {
-    void injectOverlayOnTab(tab.id);
-  }
+  void syncOverlayForWindow(activeInfo.windowId);
+});
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (!overlayActive || !faceIncludedInRecording) return;
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  void syncOverlayForWindow(windowId);
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

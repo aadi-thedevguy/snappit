@@ -1,11 +1,14 @@
 /**
- * Loom-style circular face preview on the host page.
- * Preview pixels come from the offscreen document via the background — no page-origin
- * or web-accessible extension iframe, and no getUserMedia in the page context.
+ * Loom-style circular face preview — pixels live only inside a closed shadow tree
+ * so host-page JavaScript cannot read img.src or draw the preview to a canvas.
  */
 
-const ROOT_ID = "snappit-face-bubble-root";
-const PREVIEW_IMG_ID = "snappit-face-preview-img";
+const CLOSED_SHADOW_MODE = "closed";
+
+/** @type {HTMLImageElement | null} */
+let previewImage = null;
+/** @type {HTMLElement | null} */
+let hostElement = null;
 
 function cornerPosition(corner) {
   const inset = "20px";
@@ -17,7 +20,6 @@ function cornerPosition(corner) {
     height: size,
     margin: 0,
     padding: 0,
-    border: "none",
     pointerEvents: "none",
     boxSizing: "border-box",
   };
@@ -42,15 +44,30 @@ function applyStyles(el, styles) {
 }
 
 function removeOverlay() {
-  document.getElementById(ROOT_ID)?.remove();
+  previewImage = null;
+  hostElement?.remove();
+  hostElement = null;
 }
 
 function showOverlay(faceCorner) {
   removeOverlay();
 
-  const root = document.createElement("div");
-  root.id = ROOT_ID;
-  applyStyles(root, {
+  hostElement = document.createElement("div");
+  applyStyles(hostElement, {
+    all: "initial",
+    position: "fixed",
+    inset: "0",
+    width: "0",
+    height: "0",
+    overflow: "visible",
+    pointerEvents: "none",
+    zIndex: "2147483646",
+  });
+
+  const shadow = hostElement.attachShadow({ mode: CLOSED_SHADOW_MODE });
+
+  const bubble = document.createElement("div");
+  applyStyles(bubble, {
     ...cornerPosition(faceCorner),
     borderRadius: "50%",
     overflow: "hidden",
@@ -59,18 +76,18 @@ function showOverlay(faceCorner) {
     background: "rgba(0,0,0,0.06)",
   });
 
-  const img = document.createElement("img");
-  img.id = PREVIEW_IMG_ID;
-  img.alt = "";
-  applyStyles(img, {
+  previewImage = document.createElement("img");
+  previewImage.alt = "";
+  applyStyles(previewImage, {
     width: "100%",
     height: "100%",
     objectFit: "cover",
     display: "block",
   });
 
-  root.appendChild(img);
-  (document.documentElement || document.body).appendChild(root);
+  bubble.appendChild(previewImage);
+  shadow.appendChild(bubble);
+  (document.documentElement || document.body).appendChild(hostElement);
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -79,9 +96,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   } else if (msg.action === "snappit-face-bubble-hide") {
     removeOverlay();
   } else if (msg.action === "snappit-face-preview-frame") {
-    const img = document.getElementById(PREVIEW_IMG_ID);
-    if (img && msg.dataUrl) {
-      img.src = msg.dataUrl;
+    if (previewImage && msg.dataUrl) {
+      previewImage.src = msg.dataUrl;
     }
   }
 });
