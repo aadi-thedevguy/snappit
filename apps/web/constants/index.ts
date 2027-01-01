@@ -71,3 +71,9 @@ export const CLEANUP_RUN_BUDGET_MS = 5_000;
 
 /** Max candidate rows loaded per cleanup run. */
 export const CLEANUP_CANDIDATE_LIMIT = 40;
+
+/** How long /record waits for an extension clip to land in IndexedDB. */
+export const EXTENSION_TRANSFER_TIMEOUT_MS = 30_000;
+
+/** Poll interval while /record waits for an extension clip transfer. */
+export const EXTENSION_TRANSFER_POLL_MS = 250;

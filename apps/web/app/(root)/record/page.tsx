@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -25,17 +25,32 @@ import {
   Video,
 } from "lucide-react";
 import { toast } from "sonner";
-import { FACE_BUBBLE_CORNERS, type FaceBubbleCorner } from "@/constants";
+import {
+  EXTENSION_TRANSFER_POLL_MS,
+  EXTENSION_TRANSFER_TIMEOUT_MS,
+  FACE_BUBBLE_CORNERS,
+  type FaceBubbleCorner,
+} from "@/constants";
 import { createDefaultRecordingTitle, formatVideoDownloadFilename } from "@/lib/utils";
 import { buildMediaRecorderOptions } from "@/lib/recordingOptions";
+import { createRecordingComposition, type RecordingComposition } from "@/lib/recordingCompositor";
 import {
-  createRecordingComposition,
-  type RecordingComposition,
-} from "@/lib/recordingCompositor";
-import { savePendingUpload, clearPendingUpload } from "@/lib/hooks/videoStore";
+  savePendingUpload,
+  clearPendingUpload,
+  getPendingUpload,
+  type PendingUpload,
+} from "@/lib/hooks/videoStore";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type RecordingState = "idle" | "recording" | "paused" | "stopped";
+
+function isExtensionTransferPending() {
+  return window.location.search.includes("from=extension");
+}
+
+function isValidPendingRecording(pending: PendingUpload | null): pending is PendingUpload {
+  return Boolean(pending && pending.blob.type.split(";")[0] === "video/webm" && pending.blob.size);
+}
 
 const CORNER_LABELS: Record<FaceBubbleCorner, string> = {
   "top-left": "Top left",
@@ -54,6 +69,8 @@ export default function Record() {
   const startTimeRef = useRef<number>(0);
 
   const [state, setState] = useState<RecordingState>("idle");
+  const [isHydrating, setIsHydrating] = useState(true);
+  const [transferError, setTransferError] = useState(false);
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [includeFace, setIncludeFace] = useState(false);
   const [faceCorner, setFaceCorner] = useState<FaceBubbleCorner>("bottom-right");
@@ -64,6 +81,96 @@ export default function Record() {
   const [timer, setTimer] = useState("0:00");
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  const revokePreviewUrl = useCallback(() => {
+    if (!previewUrlRef.current) return;
+    URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const applyPendingRecording = (pending: PendingUpload) => {
+      setRecordedBlob(pending.blob);
+      if (typeof pending.duration === "number" && Number.isFinite(pending.duration)) {
+        setDuration(Math.floor(pending.duration));
+      }
+      if (pending.title) {
+        setRecordingTitle(pending.title);
+      }
+      setState("stopped");
+    };
+
+    void (async () => {
+      try {
+        const waitingForExtension = isExtensionTransferPending();
+        if (!waitingForExtension) {
+          const pending = await getPendingUpload();
+          if (!active) return;
+          if (isValidPendingRecording(pending)) {
+            applyPendingRecording(pending);
+          }
+          return;
+        }
+
+        // Keep loading while the content script is still writing the clip.
+        // Hydrating to idle here would show Start Recording, and that path
+        // clears IndexedDB.
+        const deadline = Date.now() + EXTENSION_TRANSFER_TIMEOUT_MS;
+        while (active && Date.now() < deadline) {
+          const pending = await getPendingUpload();
+          if (!active) return;
+          if (isValidPendingRecording(pending)) {
+            applyPendingRecording(pending);
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, EXTENSION_TRANSFER_POLL_MS));
+        }
+
+        if (!active) return;
+        const pending = await getPendingUpload();
+        if (!active) return;
+        if (isValidPendingRecording(pending)) {
+          applyPendingRecording(pending);
+          return;
+        }
+        setTransferError(true);
+      } catch (error) {
+        console.error("Unable to load pending recording:", error);
+        if (active && isExtensionTransferPending()) {
+          setTransferError(true);
+        }
+      } finally {
+        if (active) setIsHydrating(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (isHydrating || state !== "stopped" || !recordedBlob?.size) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    const url = URL.createObjectURL(recordedBlob);
+    previewUrlRef.current = url;
+    video.srcObject = null;
+    video.src = url;
+
+    return () => {
+      if (video.src === url || video.getAttribute("src") === url) {
+        video.removeAttribute("src");
+      }
+      URL.revokeObjectURL(url);
+      if (previewUrlRef.current === url) {
+        previewUrlRef.current = null;
+      }
+    };
+  }, [isHydrating, state, recordedBlob]);
 
   const updateTimer = useCallback(() => {
     const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
@@ -83,6 +190,7 @@ export default function Record() {
   }, []);
 
   const startRecording = async () => {
+    if (isHydrating || transferError) return;
     let composition: RecordingComposition | null = null;
     try {
       await clearPendingUpload();
@@ -159,10 +267,6 @@ export default function Record() {
         });
         setRecordedBlob(blob);
         stopComposition();
-        if (videoRef.current) {
-          videoRef.current.srcObject = null;
-          videoRef.current.src = URL.createObjectURL(blob);
-        }
         setState("stopped");
         if (timerRef.current) clearInterval(timerRef.current);
       };
@@ -209,15 +313,24 @@ export default function Record() {
     compositionRef.current?.cameraStream?.getTracks().forEach((track) => track.stop());
   };
 
-  const resetRecording = () => {
-    setRecordedBlob(null);
-    setState("idle");
-    setDuration(0);
-    setTimer("0:00");
+  const resetRecording = async () => {
+    try {
+      await clearPendingUpload();
+    } catch (err) {
+      toast.error("Error", {
+        description: err instanceof Error ? err.message : "Failed to clear the recording",
+      });
+      return;
+    }
     if (videoRef.current) {
       videoRef.current.src = "";
       videoRef.current.srcObject = null;
     }
+    revokePreviewUrl();
+    setRecordedBlob(null);
+    setState("idle");
+    setDuration(0);
+    setTimer("0:00");
   };
 
   const downloadRecording = () => {
@@ -254,6 +367,40 @@ export default function Record() {
   };
 
   const settingsDisabled = state !== "idle";
+
+  if (isHydrating) {
+    return (
+      <div className="container max-w-4xl py-8 px-6 mx-auto">
+        <h1 className="text-3xl font-display font-bold text-foreground mb-8">Screen Recorder</h1>
+        <p className="text-center text-muted-foreground">Loading recording…</p>
+      </div>
+    );
+  }
+
+  if (transferError) {
+    return (
+      <div className="container max-w-4xl py-8 px-6 mx-auto">
+        <h1 className="text-3xl font-display font-bold text-foreground mb-8">Screen Recorder</h1>
+        <Alert variant="destructive" className="my-4">
+          <AlertCircleIcon className="h-4 w-4" />
+          <AlertTitle>Could not load the extension recording</AlertTitle>
+          <AlertDescription>
+            The clip did not arrive from the extension. Open the recorder again, or start a new
+            recording from the extension.
+          </AlertDescription>
+        </Alert>
+        <div className="mt-6 flex justify-center">
+          <Button
+            size="lg"
+            className="rounded-full"
+            onClick={() => window.location.assign("/record")}
+          >
+            Go to recording
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="container max-w-4xl py-8 px-6 mx-auto">

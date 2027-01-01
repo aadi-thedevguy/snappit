@@ -391,7 +391,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "recording-stopped-by-user" && sender.url?.includes("offscreen")) {
     resetSession();
     void removeAllOverlays();
-    chrome.tabs.create({ url: APP_URL + "/upload?from=extension" });
+    chrome.tabs.create({ url: APP_URL + "/record?from=extension" });
     sendResponse({ ok: true });
     return true;
   }
