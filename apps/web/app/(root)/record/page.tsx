@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,11 +28,8 @@ import { toast } from "sonner";
 import { FACE_BUBBLE_CORNERS, type FaceBubbleCorner } from "@/constants";
 import { createDefaultRecordingTitle, formatVideoDownloadFilename } from "@/lib/utils";
 import { buildMediaRecorderOptions } from "@/lib/recordingOptions";
-import {
-  createRecordingComposition,
-  type RecordingComposition,
-} from "@/lib/recordingCompositor";
-import { savePendingUpload, clearPendingUpload } from "@/lib/hooks/videoStore";
+import { createRecordingComposition, type RecordingComposition } from "@/lib/recordingCompositor";
+import { savePendingUpload, clearPendingUpload, getPendingUpload } from "@/lib/hooks/videoStore";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type RecordingState = "idle" | "recording" | "paused" | "stopped";
@@ -54,6 +51,7 @@ export default function Record() {
   const startTimeRef = useRef<number>(0);
 
   const [state, setState] = useState<RecordingState>("idle");
+  const [isHydrating, setIsHydrating] = useState(true);
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [includeFace, setIncludeFace] = useState(false);
   const [faceCorner, setFaceCorner] = useState<FaceBubbleCorner>("bottom-right");
@@ -64,6 +62,62 @@ export default function Record() {
   const [timer, setTimer] = useState("0:00");
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  const revokePreviewUrl = useCallback(() => {
+    if (!previewUrlRef.current) return;
+    URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const pending = await getPendingUpload();
+        if (!active) return;
+        if (!pending || pending.blob.type.split(";")[0] !== "video/webm" || !pending.blob.size) {
+          return;
+        }
+        setRecordedBlob(pending.blob);
+        if (typeof pending.duration === "number" && Number.isFinite(pending.duration)) {
+          setDuration(Math.floor(pending.duration));
+        }
+        if (pending.title) {
+          setRecordingTitle(pending.title);
+        }
+        setState("stopped");
+      } catch (error) {
+        console.error("Unable to load pending recording:", error);
+      } finally {
+        if (active) setIsHydrating(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (isHydrating || state !== "stopped" || !recordedBlob?.size) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    const url = URL.createObjectURL(recordedBlob);
+    previewUrlRef.current = url;
+    video.srcObject = null;
+    video.src = url;
+
+    return () => {
+      if (video.src === url || video.getAttribute("src") === url) {
+        video.removeAttribute("src");
+      }
+      URL.revokeObjectURL(url);
+      if (previewUrlRef.current === url) {
+        previewUrlRef.current = null;
+      }
+    };
+  }, [isHydrating, state, recordedBlob]);
 
   const updateTimer = useCallback(() => {
     const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
@@ -159,10 +213,6 @@ export default function Record() {
         });
         setRecordedBlob(blob);
         stopComposition();
-        if (videoRef.current) {
-          videoRef.current.srcObject = null;
-          videoRef.current.src = URL.createObjectURL(blob);
-        }
         setState("stopped");
         if (timerRef.current) clearInterval(timerRef.current);
       };
@@ -209,15 +259,24 @@ export default function Record() {
     compositionRef.current?.cameraStream?.getTracks().forEach((track) => track.stop());
   };
 
-  const resetRecording = () => {
-    setRecordedBlob(null);
-    setState("idle");
-    setDuration(0);
-    setTimer("0:00");
+  const resetRecording = async () => {
+    try {
+      await clearPendingUpload();
+    } catch (err) {
+      toast.error("Error", {
+        description: err instanceof Error ? err.message : "Failed to clear the recording",
+      });
+      return;
+    }
     if (videoRef.current) {
       videoRef.current.src = "";
       videoRef.current.srcObject = null;
     }
+    revokePreviewUrl();
+    setRecordedBlob(null);
+    setState("idle");
+    setDuration(0);
+    setTimer("0:00");
   };
 
   const downloadRecording = () => {
@@ -254,6 +313,15 @@ export default function Record() {
   };
 
   const settingsDisabled = state !== "idle";
+
+  if (isHydrating) {
+    return (
+      <div className="container max-w-4xl py-8 px-6 mx-auto">
+        <h1 className="text-3xl font-display font-bold text-foreground mb-8">Screen Recorder</h1>
+        <p className="text-center text-muted-foreground">Loading recording…</p>
+      </div>
+    );
+  }
 
   return (
     <div className="container max-w-4xl py-8 px-6 mx-auto">

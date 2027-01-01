@@ -51,7 +51,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     recordingState = "idle";
     startTime = 0;
 
-    chrome.tabs.create({ url: APP_URL + "/upload?from=extension" });
+    chrome.tabs.create({ url: APP_URL + "/record?from=extension" });
     sendResponse({ ok: true });
     return true;
   }
