@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Allow camera — Snappit</title>
+    <style>
+      :root {
+        --color-sky-100: oklch(74.84% 0.155 233.25);
+        --background: oklch(1 0 0);
+        --foreground: oklch(0.145 0 0);
+        --muted-foreground: oklch(0.556 0 0);
+        --destructive: oklch(0.577 0.245 27.325);
+        --border: oklch(0.922 0 0);
+        --radius: 0.625rem;
+      }
+
+      body {
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+        background: var(--background);
+        color: var(--foreground);
+        margin: 0;
+        padding: 24px;
+      }
+
+      h1 {
+        font-size: 1.15rem;
+        margin: 0 0 0.5rem;
+      }
+
+      p {
+        margin: 0 0 1rem;
+        color: var(--muted-foreground);
+        font-size: 0.9rem;
+        line-height: 1.4;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      button {
+        width: 100%;
+        border: none;
+        border-radius: calc(var(--radius) * 2);
+        padding: 0.75rem 1rem;
+        font-weight: 600;
+        cursor: pointer;
+        margin-bottom: 0.5rem;
+      }
+
+      button.primary {
+        background: var(--color-sky-100);
+        color: white;
+      }
+
+      button.outline {
+        background: transparent;
+        color: var(--foreground);
+        border: 1px solid var(--border);
+      }
+
+      #status {
+        color: var(--foreground);
+        font-weight: 600;
+      }
+
+      #error {
+        color: var(--destructive);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Camera access for face recording</h1>
+    <p id="status">Snappit needs camera permission to include your face. Chrome will ask next.</p>
+    <p id="error" class="hidden"></p>
+    <button class="primary" id="allowBtn">Allow camera</button>
+    <div id="deniedActions" class="hidden">
+      <button class="primary" id="continueBtn">Continue with screen only</button>
+      <button class="outline" id="cancelBtn">Cancel</button>
+    </div>
+    <script src="recordingConstants.js"></script>
+    <script src="camera-permission.js"></script>
+  </body>
+</html>
