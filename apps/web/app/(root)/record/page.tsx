@@ -25,14 +25,32 @@ import {
   Video,
 } from "lucide-react";
 import { toast } from "sonner";
-import { FACE_BUBBLE_CORNERS, type FaceBubbleCorner } from "@/constants";
+import {
+  EXTENSION_TRANSFER_POLL_MS,
+  EXTENSION_TRANSFER_TIMEOUT_MS,
+  FACE_BUBBLE_CORNERS,
+  type FaceBubbleCorner,
+} from "@/constants";
 import { createDefaultRecordingTitle, formatVideoDownloadFilename } from "@/lib/utils";
 import { buildMediaRecorderOptions } from "@/lib/recordingOptions";
 import { createRecordingComposition, type RecordingComposition } from "@/lib/recordingCompositor";
-import { savePendingUpload, clearPendingUpload, getPendingUpload } from "@/lib/hooks/videoStore";
+import {
+  savePendingUpload,
+  clearPendingUpload,
+  getPendingUpload,
+  type PendingUpload,
+} from "@/lib/hooks/videoStore";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type RecordingState = "idle" | "recording" | "paused" | "stopped";
+
+function isExtensionTransferPending() {
+  return window.location.search.includes("from=extension");
+}
+
+function isValidPendingRecording(pending: PendingUpload | null): pending is PendingUpload {
+  return Boolean(pending && pending.blob.type.split(";")[0] === "video/webm" && pending.blob.size);
+}
 
 const CORNER_LABELS: Record<FaceBubbleCorner, string> = {
   "top-left": "Top left",
@@ -52,6 +70,7 @@ export default function Record() {
 
   const [state, setState] = useState<RecordingState>("idle");
   const [isHydrating, setIsHydrating] = useState(true);
+  const [transferError, setTransferError] = useState(false);
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [includeFace, setIncludeFace] = useState(false);
   const [faceCorner, setFaceCorner] = useState<FaceBubbleCorner>("bottom-right");
@@ -72,23 +91,57 @@ export default function Record() {
 
   useEffect(() => {
     let active = true;
+
+    const applyPendingRecording = (pending: PendingUpload) => {
+      setRecordedBlob(pending.blob);
+      if (typeof pending.duration === "number" && Number.isFinite(pending.duration)) {
+        setDuration(Math.floor(pending.duration));
+      }
+      if (pending.title) {
+        setRecordingTitle(pending.title);
+      }
+      setState("stopped");
+    };
+
     void (async () => {
       try {
-        const pending = await getPendingUpload();
-        if (!active) return;
-        if (!pending || pending.blob.type.split(";")[0] !== "video/webm" || !pending.blob.size) {
+        const waitingForExtension = isExtensionTransferPending();
+        if (!waitingForExtension) {
+          const pending = await getPendingUpload();
+          if (!active) return;
+          if (isValidPendingRecording(pending)) {
+            applyPendingRecording(pending);
+          }
           return;
         }
-        setRecordedBlob(pending.blob);
-        if (typeof pending.duration === "number" && Number.isFinite(pending.duration)) {
-          setDuration(Math.floor(pending.duration));
+
+        // Keep loading while the content script is still writing the clip.
+        // Hydrating to idle here would show Start Recording, and that path
+        // clears IndexedDB.
+        const deadline = Date.now() + EXTENSION_TRANSFER_TIMEOUT_MS;
+        while (active && Date.now() < deadline) {
+          const pending = await getPendingUpload();
+          if (!active) return;
+          if (isValidPendingRecording(pending)) {
+            applyPendingRecording(pending);
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, EXTENSION_TRANSFER_POLL_MS));
         }
-        if (pending.title) {
-          setRecordingTitle(pending.title);
+
+        if (!active) return;
+        const pending = await getPendingUpload();
+        if (!active) return;
+        if (isValidPendingRecording(pending)) {
+          applyPendingRecording(pending);
+          return;
         }
-        setState("stopped");
+        setTransferError(true);
       } catch (error) {
         console.error("Unable to load pending recording:", error);
+        if (active && isExtensionTransferPending()) {
+          setTransferError(true);
+        }
       } finally {
         if (active) setIsHydrating(false);
       }
@@ -137,6 +190,7 @@ export default function Record() {
   }, []);
 
   const startRecording = async () => {
+    if (isHydrating || transferError) return;
     let composition: RecordingComposition | null = null;
     try {
       await clearPendingUpload();
@@ -319,6 +373,31 @@ export default function Record() {
       <div className="container max-w-4xl py-8 px-6 mx-auto">
         <h1 className="text-3xl font-display font-bold text-foreground mb-8">Screen Recorder</h1>
         <p className="text-center text-muted-foreground">Loading recording…</p>
+      </div>
+    );
+  }
+
+  if (transferError) {
+    return (
+      <div className="container max-w-4xl py-8 px-6 mx-auto">
+        <h1 className="text-3xl font-display font-bold text-foreground mb-8">Screen Recorder</h1>
+        <Alert variant="destructive" className="my-4">
+          <AlertCircleIcon className="h-4 w-4" />
+          <AlertTitle>Could not load the extension recording</AlertTitle>
+          <AlertDescription>
+            The clip did not arrive from the extension. Open the recorder again, or start a new
+            recording from the extension.
+          </AlertDescription>
+        </Alert>
+        <div className="mt-6 flex justify-center">
+          <Button
+            size="lg"
+            className="rounded-full"
+            onClick={() => window.location.assign("/record")}
+          >
+            Go to recording
+          </Button>
+        </div>
       </div>
     );
   }
