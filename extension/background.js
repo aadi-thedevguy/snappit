@@ -18,6 +18,12 @@ let faceIncludedInRecording = false;
 
 let overlayActive = false;
 
+/** @type {{ includeFace: boolean, faceCorner: string } | null} */
+let pendingFaceStart = null;
+/** @type {number | null} */
+let cameraPermissionWindowId = null;
+let cameraPermissionSettled = false;
+
 async function ensureOffscreen() {
   const existing = await chrome.offscreen.hasDocument();
   if (!existing) {
@@ -38,6 +44,63 @@ function resetSession() {
   faceCorner = DEFAULT_FACE_CORNER;
   faceIncludedInRecording = false;
   overlayActive = false;
+  pendingFaceStart = null;
+  cameraPermissionSettled = false;
+}
+
+function isCameraPermissionSender(sender) {
+  return sender.url === chrome.runtime.getURL("camera-permission.html");
+}
+
+async function closeCameraPermissionWindow() {
+  const windowId = cameraPermissionWindowId;
+  cameraPermissionWindowId = null;
+  if (windowId == null) return;
+  try {
+    await chrome.windows.remove(windowId);
+  } catch {
+    // Window may already be closed.
+  }
+}
+
+async function openCameraPermissionWindow() {
+  if (cameraPermissionWindowId != null) {
+    try {
+      await chrome.windows.update(cameraPermissionWindowId, { focused: true });
+      return;
+    } catch {
+      cameraPermissionWindowId = null;
+    }
+  }
+
+  const created = await chrome.windows.create({
+    url: chrome.runtime.getURL("camera-permission.html"),
+    type: "popup",
+    width: 440,
+    height: 420,
+    focused: true,
+  });
+  cameraPermissionWindowId = created.id ?? null;
+}
+
+async function beginRecordingSession(options) {
+  if (recordingState !== "idle") {
+    throw new Error("A recording is already in progress.");
+  }
+
+  includeFaceRequested = options.includeFace !== false;
+  updateCornerIfNeeded(options.faceCorner);
+  faceIncludedInRecording = false;
+  recordingState = "starting";
+  startingPhase = "picking";
+
+  await ensureOffscreen();
+
+  chrome.runtime.sendMessage({
+    action: "offscreen-start",
+    includeFace: includeFaceRequested,
+    faceCorner,
+  });
 }
 
 function getStatusPayload() {
@@ -172,6 +235,16 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
   void syncOverlayForWindow(windowId);
 });
 
+chrome.windows.onRemoved.addListener((windowId) => {
+  if (windowId !== cameraPermissionWindowId) return;
+  cameraPermissionWindowId = null;
+  if (cameraPermissionSettled) return;
+  if (!pendingFaceStart) return;
+  pendingFaceStart = null;
+  resetSession();
+  void removeAllOverlays();
+});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "get-status") {
     sendResponse(getStatusPayload());
@@ -183,28 +256,81 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
-  if (msg.action === "start-recording") {
+  if (msg.action === "prepare-face-recording") {
     (async () => {
       try {
-        if (recordingState !== "idle") {
+        if (recordingState !== "idle" || pendingFaceStart) {
           sendResponse({ ok: false, error: "A recording is already in progress." });
           return;
         }
 
-        includeFaceRequested = msg.includeFace !== false;
-        updateCornerIfNeeded(msg.faceCorner);
-        faceIncludedInRecording = false;
-        recordingState = "starting";
-        startingPhase = "picking";
+        pendingFaceStart = {
+          includeFace: true,
+          faceCorner: FACE_BUBBLE_CORNERS.includes(msg.faceCorner)
+            ? msg.faceCorner
+            : DEFAULT_FACE_CORNER,
+        };
+        cameraPermissionSettled = false;
+        await openCameraPermissionWindow();
+        sendResponse({ ok: true });
+      } catch (err) {
+        pendingFaceStart = null;
+        cameraPermissionWindowId = null;
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
 
-        await ensureOffscreen();
+  if (msg.action === "camera-permission-result" && isCameraPermissionSender(sender)) {
+    (async () => {
+      try {
+        if (!pendingFaceStart) {
+          sendResponse({ ok: false, error: "No face recording is waiting for camera permission." });
+          return;
+        }
 
-        chrome.runtime.sendMessage({
-          action: "offscreen-start",
-          includeFace: includeFaceRequested,
-          faceCorner,
+        const startOptions = pendingFaceStart;
+        pendingFaceStart = null;
+        cameraPermissionSettled = true;
+        await closeCameraPermissionWindow();
+
+        if (msg.granted) {
+          await beginRecordingSession({
+            includeFace: true,
+            faceCorner: startOptions.faceCorner,
+          });
+          sendResponse({ ok: true });
+          return;
+        }
+
+        if (msg.continueWithoutFace) {
+          await beginRecordingSession({
+            includeFace: false,
+            faceCorner: startOptions.faceCorner,
+          });
+          sendResponse({ ok: true });
+          return;
+        }
+
+        resetSession();
+        sendResponse({ ok: true });
+      } catch (err) {
+        resetSession();
+        void removeAllOverlays();
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "start-recording") {
+    (async () => {
+      try {
+        await beginRecordingSession({
+          includeFace: msg.includeFace !== false,
+          faceCorner: msg.faceCorner,
         });
-
         sendResponse({ ok: true });
       } catch (err) {
         resetSession();
@@ -222,6 +348,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === "recording-composition-ready" && sender.url?.includes("offscreen")) {
+    if (typeof msg.includeFace === "boolean") {
+      includeFaceRequested = msg.includeFace;
+    }
     faceIncludedInRecording = Boolean(msg.faceIncluded);
     updateCornerIfNeeded(msg.faceCorner);
     if (faceIncludedInRecording) {

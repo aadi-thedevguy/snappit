@@ -67,24 +67,13 @@ function setCornerPickerEnabled(enabled) {
   }
 }
 
-async function primeCameraPermission(includeFace) {
-  if (!includeFace) return;
+async function getCameraPermissionState() {
+  if (!navigator.permissions?.query) return "prompt";
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: DEFAULT_CAMERA_CONFIG,
-      audio: true,
-    });
-    stream.getTracks().forEach((t) => t.stop());
+    const result = await navigator.permissions.query({ name: "camera" });
+    return result.state;
   } catch {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: DEFAULT_CAMERA_CONFIG,
-        audio: false,
-      });
-      stream.getTracks().forEach((t) => t.stop());
-    } catch {
-      // Offscreen will fall back to screen-only.
-    }
+    return "prompt";
   }
 }
 
@@ -157,12 +146,32 @@ $("signInBtn")?.addEventListener("click", () => {
 });
 
 $("startBtn")?.addEventListener("click", async () => {
-  const includeFace = $("includeFace")?.checked !== false;
+  const includeFace = $("includeFace")?.checked === true;
   const faceCorner = selectedCorner;
 
   $("startBtn").disabled = true;
   try {
-    await primeCameraPermission(includeFace);
+    if (includeFace) {
+      const cameraState = await getCameraPermissionState();
+      if (cameraState !== "granted") {
+        chrome.runtime.sendMessage(
+          { action: "prepare-face-recording", includeFace: true, faceCorner },
+          (res) => {
+            $("startBtn").disabled = false;
+            if (res?.ok) {
+              showView("starting");
+              $("startingMessage").textContent = "Allow camera access in the Snappit window…";
+              window.close();
+            } else {
+              alert("Failed to start recording: " + (res?.error || "Unknown error"));
+              showView("idle");
+            }
+          },
+        );
+        return;
+      }
+    }
+
     chrome.runtime.sendMessage(
       { action: "start-recording", includeFace, faceCorner },
       (res) => {

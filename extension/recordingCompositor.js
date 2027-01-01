@@ -174,13 +174,17 @@ async function createRecordingComposition(options) {
         video: DEFAULT_CAMERA_CONFIG,
         audio: true,
       });
-    } catch {
+    } catch (cameraWithMicError) {
       try {
         cameraStream = await navigator.mediaDevices.getUserMedia({
           video: DEFAULT_CAMERA_CONFIG,
           audio: false,
         });
-      } catch {
+      } catch (cameraError) {
+        console.warn(
+          "Snappit camera capture failed; falling back to screen-only.",
+          cameraError || cameraWithMicError,
+        );
         cameraStream = null;
         faceFallbackToScreenOnly = true;
       }
